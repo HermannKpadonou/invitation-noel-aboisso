@@ -1009,15 +1009,30 @@ function drawElwFrame(x, W, H) {
     membreFields?.classList.toggle("hidden", !isMembre);
     inviteBlock?.classList.toggle("hidden", !isPresent);
     ltCompanionRow?.classList.toggle("hidden", !isPresent);
-    if (!isPresent) setFieldError(errInvites, "");
+    if (!isPresent || !isMembre) setFieldError(errInvites, "");
     if (!isMembre) setFieldError(errBranche, "");
+
+    const invTitle = $("#invite-block-title");
+    const invDesc = $("#invite-block-desc");
+    if (invTitle) {
+      invTitle.textContent = isMembre
+        ? "Votre invité(e) * (obligatoire pour les membres)"
+        : "Qui vient avec vous ? (Facultatif)";
+    }
+    if (invDesc) {
+      invDesc.textContent = isMembre
+        ? "En tant que membre, inscrivez au moins un proche invité (ami de l'Église, voisin, parent ou membre moins pratiquant)"
+        : "Si vous venez avec un proche ou un membre de votre famille, inscrivez son nom ici (facultatif)";
+    }
+
     if (accompInput) {
-      accompInput.min = "1";
-      if (parseInt(accompInput.value, 10) < 1) accompInput.value = "1";
+      const minP = isMembre && isPresent ? 2 : 1;
+      accompInput.min = String(minP);
+      if (parseInt(accompInput.value, 10) < minP) accompInput.value = String(minP);
     }
     if (submitBtn && !submitBtn.disabled) {
       submitBtn.textContent = isPresent
-        ? "🎟️ Valider et obtenir mon billet"
+        ? "🎟️ Confirmer et obtenir ma carte"
         : "📩 Enregistrer ma réponse";
     }
     updateLiveTicketPreview();
@@ -1258,11 +1273,16 @@ function drawElwFrame(x, W, H) {
       return;
     }
 
-    /* 4. Invités (facultatifs : si un invité est saisi, on l'enregistre) */
+    /* 4. Invités (au moins 1 invité obligatoire pour les membres ; facultatif pour les amis/visiteurs) */
     const invites = presence === "present" ? collectInvites() : [];
     const namedInvites = invites.filter((i) => i.nom && i.nom.length >= 2);
+    if (statut === "membre" && presence === "present" && namedInvites.length < 1) {
+      setFieldError(errInvites, "En tant que membre, veuillez indiquer le nom d'au moins une personne invitée (ami, voisin ou membre moins pratiquant) 🙏");
+      invList.querySelector(".inv-nom")?.focus();
+      return;
+    }
 
-    const minPeople = presence === "present" ? Math.max(1, 1 + namedInvites.length) : 1;
+    const minPeople = presence === "present" ? Math.max(statut === "membre" ? 2 : 1, 1 + namedInvites.length) : 1;
     const rawPeople = parseInt(accompInput?.value || String(minPeople), 10) || minPeople;
     const peopleCount = presence === "present" ? Math.min(Math.max(rawPeople, minPeople), 30) : 1;
     const childrenCount = presence === "present"
@@ -1348,6 +1368,9 @@ function drawElwFrame(x, W, H) {
     done.classList.remove("hidden");
     renderInvitesShare(namedInvites, nom);
     showInvite(data);
+    if (typeof window.__syncPushSubscriber === "function") {
+      window.__syncPushSubscriber(data.nom, data.num);
+    }
   });
 
   /* ---------- Génération de la Carte d'Invitation (Design Éclairer le Monde — Canvas 2x) ---------- */
@@ -2227,4 +2250,206 @@ async function reportCommunityItem(type, id) {
     removeEventListener("pointerdown", autoStartOnce);
   };
   addEventListener("pointerdown", autoStartOnce, { passive: true });
+})();
+
+/* =========================================================
+   COMPTEUR DE VISITES DU SITE (DISCRET, 1 FOIS PAR SESSION)
+   ========================================================= */
+(function initVisitTracker() {
+  if (!location.protocol.startsWith("http")) return;
+  const SESSION_KEY = "noel-aboisso-visited";
+  const VID_KEY = "noel-aboisso-vid";
+  try {
+    if (sessionStorage.getItem(SESSION_KEY)) return;
+    sessionStorage.setItem(SESSION_KEY, "1");
+  } catch {}
+
+  let vid = "";
+  try {
+    vid = localStorage.getItem(VID_KEY) || "";
+    if (!vid) {
+      vid = (crypto && crypto.randomUUID)
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 20)
+        : (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 20);
+      localStorage.setItem(VID_KEY, vid);
+    }
+  } catch {}
+
+  fetch("/api/visit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vid }),
+    keepalive: true,
+  }).catch(() => {});
+})();
+
+/* =========================================================
+   NOTIFICATIONS PUSH — RAPPEL DU MATIN (06h30 ABIDJAN)
+   ========================================================= */
+(function initWebPush() {
+  if (!location.protocol.startsWith("http")) return;
+  const banner = $("#push-banner");
+  const allowBtn = $("#btn-push-allow");
+  const dismissBtn = $("#btn-push-dismiss");
+  const doneBtn = $("#btn-enable-push-done");
+  const pbDesc = $("#pb-desc");
+
+  const DISMISS_KEY = "noel-aboisso-push-dismissed";
+  let vapidPublicKey = "";
+  let pushEnabledOnServer = false;
+
+  const isIOS = /iPad|iPhone|iPod/i.test(navigator.userAgent || "")
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  const supportsPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    const arr = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) arr[i] = raw.charCodeAt(i);
+    return arr;
+  }
+
+  async function sendSubToServer(subscription, extra = {}) {
+    const lastSaved = getLastRsvp();
+    const nom = extra.nom || lastSaved?.nom || "";
+    const rsvp_num = extra.rsvp_num || lastSaved?.num || "";
+    const is_registered = Boolean(extra.is_registered || lastSaved?.num);
+    const res = await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subscription: subscription.toJSON ? subscription.toJSON() : subscription,
+        nom,
+        rsvp_num,
+        is_registered,
+      }),
+    });
+    return res.ok;
+  }
+
+  async function getCurrentSubscription() {
+    if (!supportsPush) return null;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      return await reg.pushManager.getSubscription();
+    } catch { return null; }
+  }
+
+  async function subscribeNow(extra = {}) {
+    if (isIOS && !isStandalone) {
+      toast("📱 Sur iPhone : appuyez sur Partager ⬆️ puis « Sur l'écran d'accueil », ouvrez l'icône et activez les rappels !", 6000);
+      return false;
+    }
+    if (!supportsPush || !pushEnabledOnServer || !vapidPublicKey) {
+      toast("Les rappels automatiques ne sont pas disponibles sur cet appareil.");
+      return false;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        toast("Vous pourrez activer les rappels plus tard dans les paramètres de votre navigateur.");
+        banner?.classList.add("hidden");
+        return false;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+        });
+      }
+      const ok = await sendSubToServer(sub, extra);
+      if (ok) {
+        banner?.classList.add("hidden");
+        if (doneBtn) {
+          doneBtn.textContent = "✅ Rappel du matin (06h30) activé";
+          doneBtn.disabled = true;
+        }
+        toast("🔔 Merci ! Vous recevrez un petit rappel de Noël chaque matin à 06h30 ✨", 4500);
+        return true;
+      }
+    } catch {
+      toast("Impossible d'activer les rappels sur ce navigateur 😕");
+    }
+    return false;
+  }
+
+  /* Synchronise le nom/numéro si l'utilisateur s'inscrit après avoir activé les notifications */
+  window.__syncPushSubscriber = async (nom, rsvpNum) => {
+    if (!pushEnabledOnServer) return;
+    const sub = await getCurrentSubscription();
+    if (sub) {
+      await sendSubToServer(sub, { nom, rsvp_num: rsvpNum, is_registered: true }).catch(() => {});
+      if (doneBtn) {
+        doneBtn.classList.remove("hidden");
+        doneBtn.textContent = "✅ Rappel du matin (06h30) activé";
+        doneBtn.disabled = true;
+      }
+    } else if (doneBtn && (supportsPush || isIOS)) {
+      doneBtn.classList.remove("hidden");
+      doneBtn.disabled = false;
+      doneBtn.textContent = "🔔 Activer le rappel du matin (06h30)";
+    }
+  };
+
+  allowBtn?.addEventListener("click", () => subscribeNow());
+  doneBtn?.addEventListener("click", () => {
+    const lastSaved = getLastRsvp();
+    subscribeNow({ nom: lastSaved?.nom || "", rsvp_num: lastSaved?.num || "", is_registered: Boolean(lastSaved?.num) });
+  });
+  dismissBtn?.addEventListener("click", () => {
+    banner?.classList.add("hidden");
+    try { localStorage.setItem(DISMISS_KEY, new Date().toISOString().slice(0, 10)); } catch {}
+  });
+
+  (async () => {
+    try {
+      const res = await fetch("/api/push/public-key");
+      if (!res.ok) return;
+      const j = await res.json();
+      if (!j.ok || !j.enabled || !j.publicKey) return;
+      pushEnabledOnServer = true;
+      vapidPublicKey = j.publicKey;
+
+      const existing = await getCurrentSubscription();
+      if (existing) {
+        /* Met à jour silencieusement l'abonnement existant */
+        sendSubToServer(existing).catch(() => {});
+        return;
+      }
+
+      if (doneBtn && (supportsPush || isIOS)) {
+        doneBtn.classList.remove("hidden");
+      }
+
+      if (isIOS && !isStandalone && pbDesc) {
+        pbDesc.textContent = "Sur iPhone : ajoutez ce site sur votre écran d'accueil (Partager ⬆️) pour recevoir le rappel de 6h30.";
+      }
+
+      const dismissedDay = (() => { try { return localStorage.getItem(DISMISS_KEY) || ""; } catch { return ""; } })();
+      const today = new Date().toISOString().slice(0, 10);
+      if (dismissedDay === today) return;
+      if (supportsPush && Notification.permission === "denied") return;
+
+      /* Afficher la bannière doucement une fois l'écran d'enveloppe passé */
+      setTimeout(() => {
+        if (!banner || !pushEnabledOnServer) return;
+        const introOpen = $("#intro") && !$("#intro").classList.contains("hidden");
+        if (!introOpen) {
+          banner.classList.remove("hidden");
+        } else {
+          const checkLater = setInterval(() => {
+            if (!$("#intro")) {
+              clearInterval(checkLater);
+              setTimeout(() => banner.classList.remove("hidden"), 2500);
+            }
+          }, 1500);
+        }
+      }, 4500);
+    } catch {}
+  })();
 })();

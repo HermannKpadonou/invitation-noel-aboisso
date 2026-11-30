@@ -350,6 +350,13 @@ function render() {
   $("#st-present-bar").style.width = pct + "%";
   $("#st-present-label").textContent = total ? `${pres} sur ${total} réponses · ${pct} %` : "En attente de réponses";
 
+  if ($("#st-visits")) $("#st-visits").textContent = stats.visitsTotal ?? 0;
+  if ($("#st-visits-label")) {
+    const vt = stats.visitsToday ?? 0;
+    const vu = stats.uniqueVisitors ?? 0;
+    $("#st-visits-label").textContent = `${vt} aujourd'hui · ${vu} visiteur${vu > 1 ? "s" : ""} unique${vu > 1 ? "s" : ""}`;
+  }
+
   /* Statistiques de pointage Jour J */
   const checkedRsvps = stats.checkedInRsvps ?? rsvps.filter((r) => r.checked_in).length;
   const checkedPeople = stats.checkedInPeople ?? rsvps.filter((r) => r.checked_in).reduce((s, r) => s + (r.people || 1), 0);
@@ -358,23 +365,57 @@ function render() {
   if ($("#st-checkedin")) $("#st-checkedin").textContent = checkedRsvps;
   if ($("#st-checkin-bar")) $("#st-checkin-bar").style.width = checkinPct + "%";
   if ($("#st-checkin-label")) $("#st-checkin-label").textContent = `${checkedPeople} pers. en salle sur ${expectedPeople || 0}`;
+
+  const pushData = STATE.push || { configured: false, totalSubs: 0, registeredSubs: 0, visitorSubs: 0, logs: [] };
   const rsvpTxt = String(rsvps.length);
   const checkinTxt = String(checkedRsvps);
   const gbTxt = stats.pendingGuestbook > 0 ? `${guestbook.length} (${stats.pendingGuestbook}⏳)` : String(guestbook.length);
   const wallTxt = stats.pendingWall > 0 ? `${(STATE.wall ?? []).length} (${stats.pendingWall}⏳)` : String((STATE.wall ?? []).length);
   const invTxt = String((STATE.invites ?? []).length);
+  const pushTxt = String(pushData.totalSubs ?? 0);
 
   if ($("#c-checkin")) $("#c-checkin").textContent = checkinTxt;
   $("#c-rsvps").textContent = rsvpTxt;
   $("#c-gb").textContent = gbTxt;
   $("#c-wall").textContent = wallTxt;
   $("#c-inv").textContent = invTxt;
+  if ($("#c-push")) $("#c-push").textContent = pushTxt;
 
-  const mobCounts = { rsvps: rsvpTxt, checkin: checkinTxt, guestbook: gbTxt, wall: wallTxt, invites: invTxt };
+  const mobCounts = { rsvps: rsvpTxt, checkin: checkinTxt, guestbook: gbTxt, wall: wallTxt, invites: invTxt, push: pushTxt };
   Object.entries(mobCounts).forEach(([k, val]) => {
     const el = document.querySelector(`[data-mob-count="${k}"]`);
     if (el) el.textContent = val;
   });
+
+  /* Rendu de l'onglet Rappels Push */
+  if ($("#push-status-hint")) {
+    $("#push-status-hint").textContent = pushData.configured
+      ? "✅ Notifications Push actives. Un rappel chaleureux est envoyé automatiquement chaque matin à 06h30 (Abidjan)."
+      : "⚠️ Ajoutez VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY et CRON_SECRET dans les variables d'environnement Render pour activer les rappels Push.";
+  }
+  if ($("#push-kpi-total")) $("#push-kpi-total").textContent = `${pushData.totalSubs || 0} abonné${pushData.totalSubs > 1 ? "s" : ""}`;
+  if ($("#push-kpi-reg")) $("#push-kpi-reg").textContent = `${pushData.registeredSubs || 0} inscrit${pushData.registeredSubs > 1 ? "s" : ""}`;
+  if ($("#push-kpi-vis")) $("#push-kpi-vis").textContent = `${pushData.visitorSubs || 0} visiteur${pushData.visitorSubs > 1 ? "s" : ""}`;
+
+  const logsBox = $("#push-logs-list");
+  if (logsBox) {
+    const logs = pushData.logs || [];
+    logsBox.innerHTML = "";
+    logs.forEach((l) => {
+      const row = document.createElement("div");
+      row.className = "checkin-row";
+      const badge = l.trigger_type === "morning_cron" ? "⏰ Auto 06h30" : "📤 Manuel";
+      row.innerHTML = `
+        <div>
+          <strong>${escapeHTML(l.title)}</strong>
+          <small>${escapeHTML(l.body)}</small>
+          <small style="display:block;margin-top:.15rem">${badge} · ${fmtDate(l.at)} · ✅ ${l.sent_count} envoyé(s)${l.failed_count > 0 ? ` · ${l.failed_count} expiré(s)` : ""}</small>
+        </div>
+      `;
+      logsBox.appendChild(row);
+    });
+    $("#empty-push-logs")?.classList.toggle("hidden", logs.length > 0);
+  }
 
   /* Récapitulatif par branche */
   const bWrap = $("#branch-summary-wrap");
@@ -794,7 +835,7 @@ function switchTab(tabId) {
   if (currentTab !== "checkin") stopQrScanner();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === currentTab));
   document.querySelectorAll("[data-mob-tab]").forEach((t) => t.classList.toggle("on", t.dataset.mobTab === currentTab));
-  ["rsvps", "checkin", "guestbook", "wall", "invites", "outils"].forEach((id) => {
+  ["rsvps", "checkin", "guestbook", "wall", "invites", "push", "outils"].forEach((id) => {
     $(`#panel-${id}`)?.classList.toggle("hidden", id !== currentTab);
   });
   setAdminMenuOpen(false);
@@ -988,21 +1029,45 @@ $("#btn-copy-phones").addEventListener("click", async () => {
   }
 });
 
-$("#btn-reset-all")?.addEventListener("click", async () => {
-  const ok1 = confirm("⚠️ Attention : cette action va effacer TOUTES les inscriptions, invitations, vœux de Noël et photos du mur, et remettre le comptage des cartes à 001.\n\nVoulez-vous vraiment continuer ?");
-  if (!ok1) return;
-  const typed = prompt("Pour confirmer la remise à zéro complète, tapez ZERO en majuscules :");
-  if ((typed || "").trim().toUpperCase() !== "ZERO") {
-    toast("Remise à zéro annulée.");
-    return;
-  }
+$("#push-send-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const title = ($("#push-title")?.value || "").trim();
+  const body = ($("#push-body")?.value || "").trim();
+  if (!title || !body) return toast("Veuillez saisir un titre et un message.");
+  const subs = STATE.push?.totalSubs || 0;
+  if (!confirm(`Envoyer cette notification Push à ${subs} abonné(s) ?`)) return;
+  const btn = $("#btn-push-send");
+  if (btn) btn.disabled = true;
   try {
-    await api("/api/admin/reset-all", { method: "POST" });
-    closeGuestDrawer();
-    closeAdminPhotoModal();
+    const res = await api("/api/admin/push/send", {
+      method: "POST",
+      body: JSON.stringify({ title, body, url: "/#rsvp" }),
+    });
+    $("#push-send-form").reset();
     await refresh();
-    toast("🧹 Toutes les données ont été effacées et remises à zéro !");
-  } catch (e) {
-    toast(`⚠️ ${e.message || "Erreur lors de la remise à zéro"}`);
+    toast(`🔔 Rappel envoyé à ${res.sent} abonné(s) !`);
+  } catch (err) {
+    toast(`⚠️ ${err.message || "Envoi impossible"}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("#btn-push-morning-now")?.addEventListener("click", async () => {
+  const subs = STATE.push?.totalSubs || 0;
+  if (!confirm(`Envoyer le rappel automatique du matin (compte à rebours J-X) maintenant à ${subs} abonné(s) ?`)) return;
+  const btn = $("#btn-push-morning-now");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/admin/push/send", {
+      method: "POST",
+      body: JSON.stringify({ useMorningTemplate: true }),
+    });
+    await refresh();
+    toast(`🌅 Rappel du matin envoyé à ${res.sent} abonné(s) !`);
+  } catch (err) {
+    toast(`⚠️ ${err.message || "Envoi impossible"}`);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });

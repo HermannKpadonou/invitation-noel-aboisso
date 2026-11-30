@@ -18,9 +18,24 @@ const CONFIG = {
   adminPassword: process.env.ADMIN_PASSWORD || "noel2026",
   isDefaultAdminPassword: !process.env.ADMIN_PASSWORD,
   dataDir: path.join(__dirname, "data"),
-  rsvpMaxCapacity: parseInt(process.env.RSVP_MAX_CAPACITY || "350", 10) || 350,
+  rsvpGoal: parseInt(process.env.RSVP_GOAL || "520", 10) || 520,
+  rsvpMaxCapacity: parseInt(process.env.RSVP_MAX_CAPACITY || "650", 10) || 650,
   googleWebhookUrl: process.env.GOOGLE_SHEETS_WEBHOOK_URL || "",
+  vapidPublicKey: (process.env.VAPID_PUBLIC_KEY || "").trim(),
+  vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY || "").trim(),
+  vapidSubject: (process.env.VAPID_SUBJECT || "mailto:district.aboisso@example.org").trim(),
+  cronSecret: (process.env.CRON_SECRET || "").trim(),
 };
+
+let webpush = null;
+try {
+  webpush = require("web-push");
+  if (CONFIG.vapidPublicKey && CONFIG.vapidPrivateKey) {
+    webpush.setVapidDetails(CONFIG.vapidSubject, CONFIG.vapidPublicKey, CONFIG.vapidPrivateKey);
+  }
+} catch {
+  webpush = null;
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -70,7 +85,7 @@ function writeJSON(file, data) {
   fs.writeFileSync(path.join(CONFIG.dataDir, file), JSON.stringify(data, null, 2));
 }
 
-/* Création des tables + migration num TEXT + remise à zéro unique pour le lancement officiel */
+/* Création des tables (STRICTEMENT ADDITIF — ne supprime JAMAIS aucune donnée existante) */
 async function initDB() {
   if (!db) return;
   await db.query(`
@@ -108,6 +123,38 @@ async function initDB() {
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY,
       val TEXT DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS site_visits (
+      day TEXT PRIMARY KEY,
+      hits INT NOT NULL DEFAULT 0,
+      unique_visitors INT NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS site_visit_days (
+      day TEXT NOT NULL,
+      visitor_hash TEXT NOT NULL,
+      PRIMARY KEY (day, visitor_hash)
+    );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id SERIAL PRIMARY KEY,
+      endpoint TEXT UNIQUE NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      nom TEXT DEFAULT '',
+      rsvp_num TEXT DEFAULT '',
+      is_registered BOOLEAN DEFAULT FALSE,
+      ua TEXT DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_sent_at TIMESTAMPTZ
+    );
+    CREATE TABLE IF NOT EXISTS push_logs (
+      id SERIAL PRIMARY KEY,
+      day TEXT DEFAULT '',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sent_count INT NOT NULL DEFAULT 0,
+      failed_count INT NOT NULL DEFAULT 0,
+      trigger_type TEXT NOT NULL DEFAULT 'manual',
+      at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );`);
 
   /* Migration sécurisée de la colonne num (INT -> TEXT) pour le format PRENOM-4CHIFFRES-001 */
@@ -127,14 +174,6 @@ async function initDB() {
   await db.query(`ALTER TABLE guestbook ADD COLUMN IF NOT EXISTS reported BOOLEAN DEFAULT FALSE`);
   await db.query(`ALTER TABLE photo_wall ADD COLUMN IF NOT EXISTS approved BOOLEAN DEFAULT TRUE`);
   await db.query(`ALTER TABLE photo_wall ADD COLUMN IF NOT EXISTS reported BOOLEAN DEFAULT FALSE`);
-
-  /* Remise à zéro UNIQUE pour le lancement officiel (efface les données de test une seule fois) */
-  const resetFlag = await db.query(`SELECT 1 FROM app_meta WHERE key = 'prod_launch_reset_v40' LIMIT 1`);
-  if (!resetFlag.rows.length) {
-    await db.query(`TRUNCATE TABLE invites, rsvps, guestbook, photo_wall RESTART IDENTITY CASCADE`);
-    await db.query(`INSERT INTO app_meta (key, val) VALUES ('prod_launch_reset_v40', NOW()::text)`);
-    console.log("✦ Lancement officiel : toutes les données de test ont été remises à zéro (compteurs réinitialisés).");
-  }
 }
 
 /* ---------- SESSIONS ADMIN (TOKENS HMAC SANS ÉTAT — SURVIT AUX REDÉMARRAGES RENDER) ---------- */
@@ -593,7 +632,7 @@ async function listWallMeta(includeUnapproved = false) {
   }));
 }
 
-/* Remise à zéro complète (inscriptions, invités, vœux, mur des sourires + compteurs à 0) */
+/* Remise à zéro complète (uniquement manuelle depuis l'onglet Outils, protégée par double confirmation) */
 async function resetAllData() {
   if (db) {
     await db.query(`TRUNCATE TABLE invites, rsvps, guestbook, photo_wall RESTART IDENTITY CASCADE`);
@@ -602,6 +641,287 @@ async function resetAllData() {
   for (const file of ["rsvps.json", "invites.json", "guestbook.json", "photo-wall.json"]) {
     writeJSON(file, []);
   }
+}
+
+/* ---------- COMPTEUR DE VISITES DU SITE (HEURE D'ABIDJAN / GMT) ---------- */
+function getAbidjanDateStr(d = new Date()) {
+  return d.toISOString().slice(0, 10); // Abidjan est en UTC+0 toute l'année
+}
+
+function makeVisitorHash(req, clientVid = "") {
+  const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "local").split(",")[0].trim();
+  const ua = String(req.headers["user-agent"] || "").slice(0, 120);
+  const seed = clientVid ? `vid:${clientVid}` : `ip:${ip}|ua:${ua}`;
+  return crypto.createHash("sha256").update(seed).digest("hex").slice(0, 24);
+}
+
+async function recordSiteVisit(req, clientVid = "") {
+  const day = getAbidjanDateStr();
+  const vhash = makeVisitorHash(req, clean(clientVid, 64));
+  if (db) {
+    const ins = await db.query(
+      `INSERT INTO site_visit_days (day, visitor_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING visitor_hash`,
+      [day, vhash]
+    );
+    const isNewToday = ins.rows.length > 0 ? 1 : 0;
+    await db.query(
+      `INSERT INTO site_visits (day, hits, unique_visitors) VALUES ($1, 1, $2)
+       ON CONFLICT (day) DO UPDATE SET hits = site_visits.hits + 1, unique_visitors = site_visits.unique_visitors + $2`,
+      [day, isNewToday]
+    );
+    return { ok: true, day };
+  }
+  const store = readJSON("visits.json", { days: {}, hashes: {} });
+  if (!store.days[day]) store.days[day] = { hits: 0, unique_visitors: 0 };
+  if (!store.hashes[day]) store.hashes[day] = [];
+  store.days[day].hits += 1;
+  if (!store.hashes[day].includes(vhash)) {
+    store.hashes[day].push(vhash);
+    store.days[day].unique_visitors += 1;
+  }
+  writeJSON("visits.json", store);
+  return { ok: true, day };
+}
+
+async function getVisitStats() {
+  const today = getAbidjanDateStr();
+  if (db) {
+    const [totals, todayRow, uniqAll, recent] = await Promise.all([
+      db.query(`SELECT COALESCE(SUM(hits), 0)::int AS total_hits FROM site_visits`),
+      db.query(`SELECT hits, unique_visitors FROM site_visits WHERE day = $1`, [today]),
+      db.query(`SELECT COUNT(DISTINCT visitor_hash)::int AS unique_total FROM site_visit_days`),
+      db.query(`SELECT day, hits, unique_visitors FROM site_visits ORDER BY day DESC LIMIT 7`),
+    ]);
+    return {
+      totalHits: totals.rows[0]?.total_hits || 0,
+      todayHits: todayRow.rows[0]?.hits || 0,
+      uniqueToday: todayRow.rows[0]?.unique_visitors || 0,
+      uniqueTotal: uniqAll.rows[0]?.unique_total || 0,
+      last7Days: recent.rows.reverse(),
+    };
+  }
+  const store = readJSON("visits.json", { days: {}, hashes: {} });
+  const daysEntries = Object.entries(store.days || {}).sort(([a], [b]) => a.localeCompare(b));
+  const totalHits = daysEntries.reduce((s, [, v]) => s + (v.hits || 0), 0);
+  const allHashes = new Set();
+  Object.values(store.hashes || {}).forEach((arr) => (arr || []).forEach((h) => allHashes.add(h)));
+  const todayObj = store.days[today] || { hits: 0, unique_visitors: 0 };
+  return {
+    totalHits,
+    todayHits: todayObj.hits || 0,
+    uniqueToday: todayObj.unique_visitors || 0,
+    uniqueTotal: allHashes.size,
+    last7Days: daysEntries.slice(-7).map(([day, v]) => ({ day, hits: v.hits || 0, unique_visitors: v.unique_visitors || 0 })),
+  };
+}
+
+/* ---------- NOTIFICATIONS PUSH (WEB PUSH VAPID + RAPPEL MATINAL 06h30 GMT) ---------- */
+function isPushConfigured() {
+  return Boolean(webpush && CONFIG.vapidPublicKey && CONFIG.vapidPrivateKey);
+}
+
+async function savePushSubscription({ endpoint, p256dh, auth, nom = "", rsvp_num = "", is_registered = false, ua = "" }) {
+  if (!endpoint || !p256dh || !auth) return null;
+  if (db) {
+    const r = await db.query(
+      `INSERT INTO push_subscriptions (endpoint, p256dh, auth, nom, rsvp_num, is_registered, ua)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (endpoint) DO UPDATE SET
+         p256dh = EXCLUDED.p256dh,
+         auth = EXCLUDED.auth,
+         nom = CASE WHEN EXCLUDED.nom <> '' THEN EXCLUDED.nom ELSE push_subscriptions.nom END,
+         rsvp_num = CASE WHEN EXCLUDED.rsvp_num <> '' THEN EXCLUDED.rsvp_num ELSE push_subscriptions.rsvp_num END,
+         is_registered = push_subscriptions.is_registered OR EXCLUDED.is_registered,
+         ua = EXCLUDED.ua
+       RETURNING id, endpoint, nom, rsvp_num, is_registered, created_at`,
+      [endpoint, p256dh, auth, clean(nom, 80), clean(rsvp_num, 40), !!is_registered, clean(ua, 180)]
+    );
+    return r.rows[0];
+  }
+  const all = readJSON("push-subs.json", []);
+  const idx = all.findIndex((s) => s.endpoint === endpoint);
+  const existing = idx >= 0 ? all[idx] : {};
+  const item = {
+    id: existing.id || Date.now(),
+    endpoint,
+    p256dh,
+    auth,
+    nom: clean(nom, 80) || existing.nom || "",
+    rsvp_num: clean(rsvp_num, 40) || existing.rsvp_num || "",
+    is_registered: !!is_registered || !!existing.is_registered,
+    ua: clean(ua, 180) || existing.ua || "",
+    created_at: existing.created_at || new Date().toISOString(),
+    last_sent_at: existing.last_sent_at || null,
+  };
+  if (idx >= 0) all[idx] = item;
+  else all.push(item);
+  writeJSON("push-subs.json", all);
+  return item;
+}
+
+async function removePushSubscription(endpoint) {
+  if (!endpoint) return;
+  if (db) {
+    await db.query(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [endpoint]);
+    return;
+  }
+  const all = readJSON("push-subs.json", []).filter((s) => s.endpoint !== endpoint);
+  writeJSON("push-subs.json", all);
+}
+
+async function listPushSubscriptions() {
+  if (db) {
+    const r = await db.query(
+      `SELECT id, endpoint, p256dh, auth, nom, rsvp_num, is_registered, created_at, last_sent_at FROM push_subscriptions ORDER BY id ASC`
+    );
+    return r.rows;
+  }
+  return readJSON("push-subs.json", []);
+}
+
+async function listPushLogs() {
+  if (db) {
+    const r = await db.query(
+      `SELECT id, day, title, body, sent_count, failed_count, trigger_type, at FROM push_logs ORDER BY id DESC LIMIT 20`
+    );
+    return r.rows;
+  }
+  return readJSON("push-logs.json", []).slice(-20).reverse();
+}
+
+async function hasMorningPushSentToday(dayStr) {
+  if (db) {
+    const r = await db.query(
+      `SELECT 1 FROM push_logs WHERE day = $1 AND trigger_type = 'morning_cron' LIMIT 1`,
+      [dayStr]
+    );
+    return r.rows.length > 0;
+  }
+  return readJSON("push-logs.json", []).some((l) => l.day === dayStr && l.trigger_type === "morning_cron");
+}
+
+async function logPushBroadcast({ day = "", title, body, sent_count, failed_count, trigger_type = "manual" }) {
+  if (db) {
+    await db.query(
+      `INSERT INTO push_logs (day, title, body, sent_count, failed_count, trigger_type) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [day, title, body, sent_count, failed_count, trigger_type]
+    );
+    return;
+  }
+  const all = readJSON("push-logs.json", []);
+  all.push({ id: Date.now(), day, title, body, sent_count, failed_count, trigger_type, at: new Date().toISOString() });
+  writeJSON("push-logs.json", all.slice(-50));
+}
+
+async function getPushSummary() {
+  const [subs, logs] = await Promise.all([listPushSubscriptions(), listPushLogs()]);
+  const registeredSubs = subs.filter((s) => s.is_registered).length;
+  return {
+    configured: isPushConfigured(),
+    totalSubs: subs.length,
+    registeredSubs,
+    visitorSubs: subs.length - registeredSubs,
+    logs,
+  };
+}
+
+const MORNING_MESSAGES = [
+  "Qui pouvez-vous inviter aujourd'hui pour célébrer la naissance de Jésus-Christ avec nous le 24 décembre ?",
+  "Éclairer le Monde commence par un simple geste : partagez votre lien d'invitation avec un voisin ou un ami !",
+  "« Gloire à Dieu dans les lieux Très-Hauts, et paix sur la terre » (Luc 2:14). Pensez à confirmer votre présence !",
+  "Avez-vous déjà pris votre selfie « J'y serai, et toi ? » sur le mur des sourires ? Partagez-le à vos proches !",
+  "Chants de la Nativité, théâtre des enfants et repas fraternel nous attendent à la mairie d'Aboisso le 24 décembre.",
+  "Une pensée de lumière ce matin : invitez un ami ou un membre moins actif à vivre la joie de Noël avec nous.",
+  "Prenez 2 minutes pour écouter un cantique de Noël ou regarder un court film de la Nativité sur le site.",
+  "L'entrée est libre et gratuite pour tous : familles, enfants, voisins et amis sont les bienvenus le 24 décembre !",
+  "Laissez vos vœux de Noël sur le site pour encourager les frères, sœurs et amis du District d'Aboisso.",
+  "Jésus-Christ est la lumière du monde. Invitons un proche à découvrir Son amour lors de notre célébration !",
+];
+
+function buildMorningPushMessage() {
+  const todayStr = getAbidjanDateStr();
+  const todayUtc = new Date(`${todayStr}T00:00:00Z`);
+  const eventUtc = new Date("2026-12-24T00:00:00Z");
+  const diffDays = Math.round((eventUtc - todayUtc) / 86_400_000);
+
+  if (diffDays < 0) return { skip: true, reason: "event_passed", day: todayStr };
+  if (diffDays === 0) {
+    return {
+      skip: false,
+      day: todayStr,
+      title: "🎄 C'est aujourd'hui ! Noël à Aboisso",
+      body: "Rendez-vous dès 10h00 à la Salle des fêtes de la mairie d'Aboisso avec votre invité ! Bonne célébration ✨",
+      url: "/#programme",
+    };
+  }
+  if (diffDays === 1) {
+    return {
+      skip: false,
+      day: todayStr,
+      title: "✨ Demain c'est Noël à Aboisso !",
+      body: "Préparez votre carte d'invitation et rappelez l'heure (10h00) à votre invité. Nous avons hâte de vous accueillir !",
+      url: "/#rsvp",
+    };
+  }
+  const idx = Math.abs(diffDays) % MORNING_MESSAGES.length;
+  return {
+    skip: false,
+    day: todayStr,
+    title: `🌟 J-${diffDays} · Noël à Aboisso (24 déc.)`,
+    body: MORNING_MESSAGES[idx],
+    url: "/#rsvp",
+  };
+}
+
+async function sendPushBroadcast({ title, body, url = "/", triggerType = "manual", day = "" }) {
+  if (!isPushConfigured()) {
+    return { ok: false, error: "Clés VAPID non configurées sur le serveur (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)." };
+  }
+  const subs = await listPushSubscriptions();
+  const payload = JSON.stringify({
+    title: clean(title, 100) || "✨ Noël à Aboisso",
+    body: clean(body, 240) || "Rejoignez-nous le jeudi 24 décembre 2026 à Aboisso !",
+    url: clean(url, 120) || "/",
+  });
+
+  let sent = 0;
+  let failed = 0;
+  const expiredEndpoints = [];
+
+  await Promise.all(
+    subs.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          payload,
+          { TTL: 43200 }
+        );
+        sent += 1;
+      } catch (err) {
+        failed += 1;
+        if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+          expiredEndpoints.push(sub.endpoint);
+        }
+      }
+    })
+  );
+
+  for (const ep of expiredEndpoints) {
+    await removePushSubscription(ep);
+  }
+  if (db && sent > 0) {
+    await db.query(`UPDATE push_subscriptions SET last_sent_at = NOW()`).catch(() => {});
+  }
+  await logPushBroadcast({
+    day: day || getAbidjanDateStr(),
+    title: clean(title, 100),
+    body: clean(body, 240),
+    sent_count: sent,
+    failed_count: failed,
+    trigger_type: triggerType,
+  });
+
+  return { ok: true, sent, failed, pruned: expiredEndpoints.length, total: subs.length };
 }
 
 async function getWallPhotoData(id) {
@@ -835,16 +1155,24 @@ async function handleAPI(req, res, url) {
 
     const rawInvites = Array.isArray(body.invites) ? body.invites.filter((i) => i && clean(i.nom, 80)) : [];
 
-    /* Détection de doublon : si la personne s'est déjà inscrite (même téléphone ou même nom + branche), on lui renvoie son billet existant */
+    /* Au moins 1 invité obligatoire pour les membres (les amis/visiteurs peuvent s'inscrire seuls) */
+    if (statut === "membre" && presence === "present" && rawInvites.length < 1) {
+      return send(req, res, 400, {
+        ok: false,
+        error: "En tant que membre de l'Église, veuillez indiquer au moins une personne invitée (ami, voisin ou membre moins actif).",
+      });
+    }
+
+    /* Détection de doublon : si la personne s'est déjà inscrite (même téléphone ou même nom + branche), on lui renvoie sa carte existante */
     const existing = await findExistingRsvp(nom, tel, branche);
     if (existing) {
       return send(req, res, 200, { ok: true, duplicate: true, entry: existing, saved: [], skipped: [] });
     }
 
     /* Vérification de la capacité maximale de la salle */
-    const minPeople = 1;
+    const minPeople = statut === "membre" && presence === "present" ? 2 : 1;
     const requestedPeople = presence === "present"
-      ? Math.min(Math.max(parseInt(body.people, 10) || Math.max(1, 1 + rawInvites.length), minPeople), 30)
+      ? Math.min(Math.max(parseInt(body.people, 10) || Math.max(minPeople, 1 + rawInvites.length), minPeople), 30)
       : 1;
     const requestedChildren = presence === "present"
       ? Math.min(Math.max(parseInt(body.children, 10) || 0, 0), requestedPeople)
@@ -991,16 +1319,95 @@ async function handleAPI(req, res, url) {
     return send(req, res, 200, { ok: true, pending: true, entry });
   }
 
+  /* --- Compteur de visites du site (1 appel léger par session) --- */
+  if (pathname === "/api/visit" && req.method === "POST") {
+    if (!checkRateLimit(req, "visit", 30, 60_000)) {
+      return send(req, res, 200, { ok: true, throttled: true });
+    }
+    const body = await readBody(req, 4096);
+    await recordSiteVisit(req, body.vid || "");
+    return send(req, res, 200, { ok: true });
+  }
+
+  /* --- Notifications Push (clé publique VAPID + inscription / désinscription) --- */
+  if (pathname === "/api/push/public-key" && req.method === "GET") {
+    return send(req, res, 200, {
+      ok: true,
+      enabled: isPushConfigured(),
+      publicKey: CONFIG.vapidPublicKey || "",
+    });
+  }
+
+  if (pathname === "/api/push/subscribe" && req.method === "POST") {
+    if (!checkRateLimit(req, "push-sub", 20, 60_000)) {
+      return send(req, res, 429, { ok: false, error: "Trop de tentatives." });
+    }
+    const body = await readBody(req, 16384);
+    const sub = body.subscription || body;
+    const endpoint = typeof sub?.endpoint === "string" ? sub.endpoint.trim() : "";
+    const p256dh = typeof sub?.keys?.p256dh === "string" ? sub.keys.p256dh.trim() : "";
+    const auth = typeof sub?.keys?.auth === "string" ? sub.keys.auth.trim() : "";
+    if (!endpoint.startsWith("https://") || !p256dh || !auth) {
+      return send(req, res, 400, { ok: false, error: "Abonnement Push invalide." });
+    }
+    const saved = await savePushSubscription({
+      endpoint,
+      p256dh,
+      auth,
+      nom: body.nom || "",
+      rsvp_num: body.rsvp_num || "",
+      is_registered: !!body.is_registered,
+      ua: req.headers["user-agent"] || "",
+    });
+    return send(req, res, 200, { ok: true, saved: !!saved });
+  }
+
+  if (pathname === "/api/push/unsubscribe" && req.method === "POST") {
+    const body = await readBody(req, 8192);
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+    if (endpoint) await removePushSubscription(endpoint);
+    return send(req, res, 200, { ok: true });
+  }
+
+  /* --- Déclencheur automatique du rappel Push du matin (06h30 Abidjan / GMT via GitHub Actions) --- */
+  if (pathname === "/api/cron/morning-push" && (req.method === "POST" || req.method === "GET")) {
+    const authHeader = req.headers.authorization || "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const headerSecret = (req.headers["x-cron-secret"] || "").toString().trim();
+    const provided = bearer || headerSecret;
+    if (!CONFIG.cronSecret || !verifyPassword(provided, CONFIG.cronSecret)) {
+      return send(req, res, 401, { ok: false, error: "Clé cron invalide ou non configurée." });
+    }
+    const morning = buildMorningPushMessage();
+    if (morning.skip) {
+      return send(req, res, 200, { ok: true, skipped: morning.reason, day: morning.day });
+    }
+    const force = searchParams.get("force") === "1";
+    if (!force && await hasMorningPushSentToday(morning.day)) {
+      return send(req, res, 200, { ok: true, skipped: "already_sent_today", day: morning.day });
+    }
+    const result = await sendPushBroadcast({
+      title: morning.title,
+      body: morning.body,
+      url: morning.url,
+      triggerType: "morning_cron",
+      day: morning.day,
+    });
+    return send(req, res, result.ok ? 200 : 503, { ...result, day: morning.day, title: morning.title });
+  }
+
   /* --- Back office (protégé par header Authorization: Bearer uniquement) --- */
   if (pathname.startsWith("/api/admin/")) {
     if (!isAuth(req)) return send(req, res, 401, { ok: false, error: "Non autorisé" });
 
     if (pathname === "/api/admin/summary" && req.method === "GET") {
-      const [rsvps, guestbook, wall, invites] = await Promise.all([
+      const [rsvps, guestbook, wall, invites, visits, push] = await Promise.all([
         listRsvps(),
         listGuestbook(true),
         listWallMeta(true),
         listInvitesRaw(),
+        getVisitStats(),
+        getPushSummary(),
       ]);
       const presentList = rsvps.filter((r) => r.presence === "present");
       const checkedInList = rsvps.filter((r) => r.checked_in);
@@ -1044,8 +1451,36 @@ async function handleAPI(req, res, url) {
         pendingGuestbook: guestbook.filter((g) => g.approved === false).length,
         pendingWall: wall.filter((w) => w.approved === false).length,
         invites: invites.length,
+        visitsTotal: visits.totalHits,
+        visitsToday: visits.todayHits,
+        uniqueVisitors: visits.uniqueTotal,
+        uniqueToday: visits.uniqueToday,
+        pushSubs: push.totalSubs,
       };
-      return send(req, res, 200, { ok: true, rsvps, guestbook, wall, invites, stats, branchStats });
+      return send(req, res, 200, { ok: true, rsvps, guestbook, wall, invites, stats, branchStats, visits, push });
+    }
+
+    /* Envoi manuel ou test de notification Push depuis le Back-office */
+    if (pathname === "/api/admin/push/send" && req.method === "POST") {
+      const body = await readBody(req, 8192);
+      if (body.useMorningTemplate) {
+        const morning = buildMorningPushMessage();
+        const result = await sendPushBroadcast({
+          title: morning.title || "🌟 Rappel · Noël à Aboisso",
+          body: morning.body || "Rejoignez-nous le jeudi 24 décembre 2026 à Aboisso !",
+          url: morning.url || "/#rsvp",
+          triggerType: "manual_morning",
+        });
+        return send(req, res, result.ok ? 200 : 400, result);
+      }
+      const title = clean(body.title, 100);
+      const msgBody = clean(body.body, 240);
+      const url = clean(body.url, 120) || "/";
+      if (!title || !msgBody) {
+        return send(req, res, 400, { ok: false, error: "Veuillez saisir un titre et un message pour le rappel." });
+      }
+      const result = await sendPushBroadcast({ title, body: msgBody, url, triggerType: "manual" });
+      return send(req, res, result.ok ? 200 : 400, result);
     }
 
     /* Modération admin (approuver / masquer une photo ou un vœu) */

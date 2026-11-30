@@ -28,7 +28,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=40" />
+  <link rel="stylesheet" href="styles.css?v=41" />
 </head>
 <body>
 
@@ -329,7 +329,8 @@
             <p id="done-desc">Votre inscription est bien enregistrée pour le <strong>jeudi 24 décembre 2026</strong>.</p>
             <div class="done-actions">
               <button class="btn btn-primary" id="new-rsvp-btn" type="button">➕ Inscrire une autre personne</button>
-              <a class="btn btn-green" id="wa-self-reminder" target="_blank" rel="noopener">🔔 Rappel WhatsApp</a>
+              <button class="btn btn-soft hidden" id="btn-enable-push-done" type="button">🔔 Activer le rappel du matin (06h30)</button>
+              <a class="btn btn-green" id="wa-self-reminder" target="_blank" rel="noopener">💬 Rappel WhatsApp</a>
               <button class="btn btn-soft" id="view-invite" type="button">👁️ Voir ma carte d'invitation</button>
             </div>
             <div class="invites-share hidden" id="invites-share"></div>
@@ -391,8 +392,8 @@
               <div class="fg-title">
                 <span>2</span>
                 <div>
-                  <strong>Qui vient avec vous ? (Facultatif)</strong>
-                  <small>Si vous invitez un ami de l'Église, un proche ou un membre moins pratiquant, inscrivez son nom ici (avec son accord pour le numéro)</small>
+                  <strong id="invite-block-title">Votre invité(e) * (obligatoire pour les membres)</strong>
+                  <small id="invite-block-desc">En tant que membre, inscrivez au moins un proche invité (ami de l'Église, voisin, parent ou membre moins pratiquant)</small>
                 </div>
               </div>
 
@@ -404,7 +405,7 @@
                 <div style="display:flex;gap:.5rem;flex-wrap:wrap">
                   <div class="people-pill">
                     <label for="f-accomp">Total pers. :</label>
-                    <input id="f-accomp" name="accomp" type="number" min="1" max="30" value="1" />
+                    <input id="f-accomp" name="accomp" type="number" min="2" max="30" value="2" />
                   </div>
                   <div class="people-pill">
                     <label for="f-children">Dont enfants :</label>
@@ -945,10 +946,22 @@
     <ul class="mp-list" id="mp-list"></ul>
   </div>
 
+  <!-- ============ INVITATION DOUCE AUX RAPPELS PUSH DU MATIN (06h30) ============ -->
+  <aside class="push-banner hidden" id="push-banner" role="region" aria-label="Rappels de Noël du matin">
+    <div class="pb-text">
+      <strong id="pb-title">🔔 Rappel de Noël chaque matin à 6h30</strong>
+      <small id="pb-desc">Recevez une petite pensée de lumière et le compte à rebours jusqu'au 24 décembre.</small>
+    </div>
+    <div class="pb-actions">
+      <button class="btn btn-primary btn-sm" id="btn-push-allow" type="button">Activer</button>
+      <button class="pb-close" id="btn-push-dismiss" type="button" aria-label="Fermer">✕</button>
+    </div>
+  </aside>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="assets/shared.js?v=40" defer></script>
+  <script src="assets/shared.js?v=41" defer></script>
   <script src="assets/qrcode-generator.js" defer></script>
-  <script src="script.js?v=40" defer></script>
+  <script src="script.js?v=41" defer></script>
 </body>
 </html>

@@ -432,6 +432,13 @@ code{background:var(--surface-soft);border-radius:6px;padding:.1rem .4rem;font-s
 }
 .checkin-row strong{color:var(--bordeaux);font-size:.92rem;display:block}
 .checkin-row small{color:var(--ink-soft);font-size:.76rem}
+.push-kpi-row{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.45rem}
+.push-form textarea{
+  width:100%;font-family:inherit;font-size:.9rem;line-height:1.45;
+  background:var(--bg);border:1.5px solid var(--line);border-radius:12px;
+  padding:.65rem .85rem;color:var(--bordeaux);resize:vertical;
+}
+.push-form textarea:focus{outline:none;border-color:var(--crimson);box-shadow:0 0 0 4px rgba(215,11,51,.1)}
 
 /* ---------- Barre de filtres rapides de modération ---------- */
 .mod-bar{display:flex;flex-wrap:wrap;gap:.45rem;margin-bottom:.95rem}

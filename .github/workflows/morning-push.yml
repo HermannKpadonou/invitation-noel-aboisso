@@ -1,0 +1,56 @@
+name: Rappel Push du Matin (06h30 Abidjan)
+
+on:
+  schedule:
+    # 06h30 UTC = 06h30 heure d'Abidjan (GMT+0 toute l'année)
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Forcer l envoi même si déjà envoyé aujourd hui (1 = oui)'
+        required: false
+        default: '0'
+
+jobs:
+  send-morning-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Réveiller le serveur Render et envoyer le rappel du matin
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          FORCE_SEND: ${{ github.event.inputs.force || '0' }}
+        run: |
+          BASE_URL="${SITE_URL:-https://invitation-noel-aboisso.onrender.com}"
+          if [ -z "$CRON_SECRET" ]; then
+            echo "⚠️ Secret CRON_SECRET manquant dans GitHub Actions (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+          echo "⏳ Réveil du serveur ($BASE_URL/api/health)..."
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 15 "$BASE_URL/api/health" >/dev/null 2>&1; then
+              echo "✅ Serveur réveillé (tentative $i)"
+              break
+            fi
+            echo "… attente 8s ($i/12)"
+            sleep 8
+          done
+
+          QUERY=""
+          if [ "$FORCE_SEND" = "1" ]; then
+            QUERY="?force=1"
+          fi
+
+          echo "🔔 Déclenchement du rappel Push du matin..."
+          HTTP_CODE=$(curl -sS --max-time 60 -o /tmp/push_resp.json -w "%{http_code}" \
+            -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$BASE_URL/api/cron/morning-push$QUERY")
+
+          cat /tmp/push_resp.json
+          echo ""
+          echo "HTTP $HTTP_CODE"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
