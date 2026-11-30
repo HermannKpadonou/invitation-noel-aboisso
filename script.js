@@ -300,6 +300,7 @@ function getLastRsvp() {
       }
     }
     setTimeout(() => intro.remove(), 650);
+    window.__autoPromptPush?.({ silentFail: true });
   }
 
   envelope.addEventListener("click", openEnvelopeCard);
@@ -1310,6 +1311,11 @@ function drawElwFrame(x, W, H) {
       inactif_tel: namedInvites[1]?.tel || "",
       at: new Date().toISOString(),
     };
+
+    /* Activation automatique par défaut du rappel Push si la case est cochée */
+    if ($("#f-push-optin")?.checked && typeof window.__autoPromptPush === "function") {
+      window.__autoPromptPush({ nom, is_registered: true, silentFail: true, forcePrompt: true });
+    }
 
     /* Désactivation du bouton pendant l'envoi pour éviter les doubles clics */
     const originalBtnText = submitBtn ? submitBtn.textContent : "";
@@ -2338,19 +2344,26 @@ async function reportCommunityItem(type, id) {
     } catch { return null; }
   }
 
+  let autoPromptedThisSession = false;
+
   async function subscribeNow(extra = {}) {
+    const silentFail = !!extra.silentFail;
     if (isIOS && !isStandalone) {
-      toast("📱 Sur iPhone : appuyez sur Partager ⬆️ puis « Sur l'écran d'accueil », ouvrez l'icône et activez les rappels !", 6000);
+      if (!silentFail) {
+        toast("📱 Sur iPhone : appuyez sur Partager ⬆️ puis « Sur l'écran d'accueil », ouvrez l'icône et activez les rappels !", 6000);
+      }
       return false;
     }
     if (!supportsPush || !pushEnabledOnServer || !vapidPublicKey) {
-      toast("Les rappels automatiques ne sont pas disponibles sur cet appareil.");
+      if (!silentFail) toast("Les rappels automatiques ne sont pas disponibles sur cet appareil.");
       return false;
     }
     try {
-      const perm = await Notification.requestPermission();
+      const perm = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
       if (perm !== "granted") {
-        toast("Vous pourrez activer les rappels plus tard dans les paramètres de votre navigateur.");
+        if (!silentFail) toast("Vous pourrez activer les rappels plus tard dans les paramètres de votre navigateur.");
         banner?.classList.add("hidden");
         return false;
       }
@@ -2369,14 +2382,30 @@ async function reportCommunityItem(type, id) {
           doneBtn.textContent = "✅ Rappel du matin (06h30) activé";
           doneBtn.disabled = true;
         }
-        toast("🔔 Merci ! Vous recevrez un petit rappel de Noël chaque matin à 06h30 ✨", 4500);
+        if (!silentFail || Notification.permission === "granted") {
+          toast("🔔 Rappel quotidien de Noël (06h30) activé sur ce téléphone ✨", 4200);
+        }
         return true;
       }
     } catch {
-      toast("Impossible d'activer les rappels sur ce navigateur 😕");
+      if (!silentFail) toast("Impossible d'activer les rappels sur ce navigateur 😕");
     }
     return false;
   }
+
+  /* Activation automatique par défaut dès l'entrée sur le site ou la validation du formulaire */
+  window.__autoPromptPush = async (extra = {}) => {
+    if (!supportsPush || !pushEnabledOnServer || !vapidPublicKey) return false;
+    if (Notification.permission === "denied") return false;
+    const existing = await getCurrentSubscription();
+    if (existing) {
+      await sendSubToServer(existing, extra).catch(() => {});
+      return true;
+    }
+    if (autoPromptedThisSession && !extra.forcePrompt) return false;
+    autoPromptedThisSession = true;
+    return subscribeNow({ ...extra, silentFail: true });
+  };
 
   /* Synchronise le nom/numéro si l'utilisateur s'inscrit après avoir activé les notifications */
   window.__syncPushSubscriber = async (nom, rsvpNum) => {

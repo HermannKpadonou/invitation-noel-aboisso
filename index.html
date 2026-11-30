@@ -28,7 +28,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=41" />
+  <link rel="stylesheet" href="styles.css?v=42" />
 </head>
 <body>
 
@@ -431,6 +431,12 @@
               <label for="f-note">Petit mot pour l'équipe d'accueil (facultatif)</label>
               <input id="f-note" name="note" type="text" maxlength="120" placeholder="Ex. Nous venons en famille avec les enfants" />
             </div>
+
+            <!-- Rappel Push du matin pré-activé par défaut -->
+            <label class="consent-check" for="f-push-optin">
+              <input id="f-push-optin" name="push_optin" type="checkbox" checked />
+              <span>🔔 Recevoir le rappel quotidien de Noël chaque matin à 6h30 sur ce téléphone (jusqu'au 24 décembre).</span>
+            </label>
 
             <button class="btn btn-primary btn-lg btn-wide" id="rsvp-submit-btn" type="submit">
               🎟️ Confirmer et obtenir ma carte
@@ -960,8 +966,8 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="assets/shared.js?v=41" defer></script>
+  <script src="assets/shared.js?v=42" defer></script>
   <script src="assets/qrcode-generator.js" defer></script>
-  <script src="script.js?v=41" defer></script>
+  <script src="script.js?v=42" defer></script>
 </body>
 </html>
