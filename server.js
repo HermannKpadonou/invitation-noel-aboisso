@@ -17,6 +17,9 @@ const CONFIG = {
   // ⚠️ Mot de passe du back office : variable d'environnement ADMIN_PASSWORD sur Render
   adminPassword: process.env.ADMIN_PASSWORD || "noel2026",
   isDefaultAdminPassword: !process.env.ADMIN_PASSWORD,
+  // 🎟️ Code d'accès réservé au comité d'accueil (validation des billets uniquement)
+  comitePassword: (process.env.COMITE_PASSWORD || "accueil2026").trim(),
+  isDefaultComitePassword: !process.env.COMITE_PASSWORD,
   dataDir: path.join(__dirname, "data"),
   rsvpGoal: parseInt(process.env.RSVP_GOAL || "520", 10) || 520,
   rsvpMaxCapacity: parseInt(process.env.RSVP_MAX_CAPACITY || "650", 10) || 650,
@@ -206,6 +209,36 @@ function isAuth(req) {
   return crypto.timingSafeEqual(a, b);
 }
 
+/* Sessions dédiées Comité d'accueil (accès limité au pointage, sans droits admin) */
+function getComiteTokenSecret() {
+  return crypto.createHash("sha256").update(`elw-aboisso-2026-comite:${CONFIG.comitePassword}:${CONFIG.adminPassword}`).digest();
+}
+
+function createComiteToken() {
+  const exp = String(Date.now() + TOKEN_TTL_MS);
+  const nonce = crypto.randomBytes(12).toString("hex");
+  const payload = `comite.${exp}.${nonce}`;
+  const sig = crypto.createHmac("sha256", getComiteTokenSecret()).update(payload).digest("hex");
+  return `${payload}.${sig}`;
+}
+
+function isComiteAuth(req) {
+  if (isAuth(req)) return true; // Le Président / Admin peut aussi valider des billets
+  const h = req.headers.authorization || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7).trim() : "";
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== "comite") return false;
+  const [, expStr, nonce, sig] = parts;
+  const exp = parseInt(expStr, 10);
+  if (!exp || Date.now() > exp || !nonce || !sig) return false;
+  const expectedSig = crypto.createHmac("sha256", getComiteTokenSecret()).update(`comite.${expStr}.${nonce}`).digest("hex");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 /* Comparaison à temps constant pour éviter les attaques temporelles */
 function verifyPassword(input, expected) {
   const a = Buffer.from(String(input || ""), "utf8");
@@ -286,7 +319,10 @@ function clean(s, max = 200) { return String(s ?? "").trim().slice(0, max); }
 /* ---------- FICHIERS STATIQUES (avec garde-fous, Gzip & HTTP 206 Range) ---------- */
 const BLOCKED = ["server.js", "data", "package.json", "package-lock.json", "node_modules", ".git", "rename.ps1"];
 function serveStatic(req, res, urlPath) {
-  const safe = path.normalize(decodeURIComponent(urlPath)).replace(/^(\.\.[\/\\])+/, "");
+  const cleanUrlPath = urlPath === "/accueil" || urlPath === "/accueil/" || urlPath === "/comite" || urlPath === "/comite/"
+    ? "/accueil.html"
+    : urlPath;
+  const safe = path.normalize(decodeURIComponent(cleanUrlPath)).replace(/^(\.\.[\/\\])+/, "");
   if (BLOCKED.some((b) => safe.toLowerCase().startsWith(b) || ("/" + safe).toLowerCase().includes("/" + b))) {
     return send(req, res, 404, "Not found");
   }
@@ -469,6 +505,32 @@ async function listRsvps() {
   return readJSON("rsvps.json", []);
 }
 
+async function findRsvpByIdOrNum({ id, num }) {
+  const cleanNum = String(num || "").trim().toUpperCase();
+  const digitsOnly = /^\d+$/.test(cleanNum) ? String(parseInt(cleanNum, 10)).padStart(3, "0") : "";
+  if (db) {
+    const cols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`;
+    if (id) {
+      const r = await db.query(`SELECT ${cols} FROM rsvps WHERE id = $1 LIMIT 1`, [parseInt(id, 10)]);
+      return r.rows[0] || null;
+    }
+    if (!cleanNum) return null;
+    let r = await db.query(`SELECT ${cols} FROM rsvps WHERE UPPER(num) = $1 ORDER BY id DESC LIMIT 1`, [cleanNum]);
+    if (r.rows[0]) return r.rows[0];
+    if (digitsOnly) {
+      r = await db.query(`SELECT ${cols} FROM rsvps WHERE UPPER(num) LIKE $1 ORDER BY id DESC LIMIT 1`, [`%-${digitsOnly}`]);
+      return r.rows[0] || null;
+    }
+    return null;
+  }
+  const all = readJSON("rsvps.json", []);
+  if (id) return all.find((r) => String(r.id) === String(id)) || null;
+  if (!cleanNum) return null;
+  return all.find((r) => String(r.num || "").toUpperCase() === cleanNum)
+    || (digitsOnly ? all.find((r) => String(r.num || "").toUpperCase().endsWith(`-${digitsOnly}`)) : null)
+    || null;
+}
+
 async function setRsvpCheckin({ id, num, checked_in = true }) {
   const flag = !!checked_in;
   const ts = flag ? new Date().toISOString() : null;
@@ -479,7 +541,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
     if (id) {
       const r = await db.query(
         `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
-         RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, checked_in, checked_in_at, at`,
+         RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
         [flag, ts, parseInt(id, 10)]
       );
       return r.rows[0] || null;
@@ -488,7 +550,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
     /* 1) Correspondance exacte sur le numéro complet (ex. HERMANN-2955-001) */
     let r = await db.query(
       `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE UPPER(num) = $3
-       RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, checked_in, checked_in_at, at`,
+       RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
       [flag, ts, cleanNum]
     );
     if (r.rows[0]) return r.rows[0];
@@ -502,7 +564,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
       if (match.rows[0]) {
         r = await db.query(
           `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
-           RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, checked_in, checked_in_at, at`,
+           RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
           [flag, ts, match.rows[0].id]
         );
         return r.rows[0] || null;
@@ -1159,8 +1221,27 @@ async function handleAPI(req, res, url) {
     if (statut === "membre" && presence === "present" && rawInvites.length < 1) {
       return send(req, res, 400, {
         ok: false,
-        error: "En tant que membre de l'Église, veuillez indiquer au moins une personne invitée (ami, voisin ou membre moins actif).",
+        error: "En tant que membre de l'Église, veuillez indiquer le nom et le numéro de téléphone d'au moins une personne invitée.",
       });
+    }
+
+    /* Numéro de téléphone obligatoire et valide pour chaque invité renseigné */
+    for (const inv of rawInvites) {
+      const invNom = clean(inv.nom, 80);
+      const invTel = clean(inv.tel, 30);
+      const digits = normTel(invTel);
+      if (!invTel) {
+        return send(req, res, 400, {
+          ok: false,
+          error: `Veuillez indiquer le numéro de téléphone de votre invité(e) (« ${invNom} »).`,
+        });
+      }
+      if (digits.length < 8 || digits.length > 15) {
+        return send(req, res, 400, {
+          ok: false,
+          error: `Le numéro de téléphone de « ${invNom} » est invalide (ex. 07 00 00 00 00 ou +225…).`,
+        });
+      }
     }
 
     /* Détection de doublon : si la personne s'est déjà inscrite (même téléphone ou même nom + branche), on lui renvoie sa carte existante */
@@ -1394,6 +1475,101 @@ async function handleAPI(req, res, url) {
       day: morning.day,
     });
     return send(req, res, result.ok ? 200 : 503, { ...result, day: morning.day, title: morning.title });
+  }
+
+  /* --- Comité d'accueil : connexion dédiée (accès uniquement à la validation des billets) --- */
+  if (pathname === "/api/comite/login" && req.method === "POST") {
+    if (!checkRateLimit(req, "comite-login", 15, 60_000)) {
+      return send(req, res, 429, { ok: false, error: "Trop de tentatives. Réessayez dans une minute." });
+    }
+    const body = await readBody(req);
+    const pwd = clean(body.password, 80);
+    if (verifyPassword(pwd, CONFIG.comitePassword) || verifyPassword(pwd, CONFIG.adminPassword)) {
+      const token = createComiteToken();
+      return send(req, res, 200, { ok: true, token });
+    }
+    return send(req, res, 401, { ok: false, error: "Code d'accès du comité incorrect" });
+  }
+
+  /* --- Comité d'accueil : liste des billets & validation Jour J (protégé par token Comité ou Admin) --- */
+  if (pathname.startsWith("/api/comite/")) {
+    if (!isComiteAuth(req)) return send(req, res, 401, { ok: false, error: "Session comité expirée ou non autorisée" });
+
+    if (pathname === "/api/comite/list" && req.method === "GET") {
+      const [rsvps, invites] = await Promise.all([listRsvps(), listInvitesRaw()]);
+      const invitesByRsvp = new Map();
+      for (const inv of invites) {
+        if (!inv.rsvp_id) continue;
+        if (!invitesByRsvp.has(inv.rsvp_id)) invitesByRsvp.set(inv.rsvp_id, []);
+        invitesByRsvp.get(inv.rsvp_id).push({ nom: inv.nom, tel: inv.tel || "" });
+      }
+
+      const presentRsvps = rsvps.filter((r) => r.presence === "present");
+      const tickets = presentRsvps.map((r) => {
+        const linked = invitesByRsvp.get(r.id) || [];
+        const fallbackInvites = [];
+        if (!linked.length) {
+          if (r.ami_nom) fallbackInvites.push({ nom: r.ami_nom, tel: r.ami_tel || "" });
+          if (r.inactif_nom) fallbackInvites.push({ nom: r.inactif_nom, tel: r.inactif_tel || "" });
+        }
+        return {
+          id: r.id,
+          num: r.num,
+          nom: r.nom,
+          tel: r.tel || "",
+          statut: r.statut || "membre",
+          branche: r.branche || "",
+          localite: r.localite || "",
+          people: r.people || 1,
+          children: r.children || 0,
+          note: r.note || "",
+          invites: linked.length ? linked : fallbackInvites,
+          checked_in: !!r.checked_in,
+          checked_in_at: r.checked_in_at || null,
+        };
+      });
+
+      const checkedList = tickets.filter((t) => t.checked_in);
+      const stats = {
+        totalTickets: tickets.length,
+        checkedInTickets: checkedList.length,
+        expectedPeople: tickets.reduce((s, t) => s + t.people, 0),
+        checkedInPeople: checkedList.reduce((s, t) => s + t.people, 0),
+        goal: CONFIG.rsvpGoal,
+      };
+      return send(req, res, 200, { ok: true, stats, tickets });
+    }
+
+    if (pathname === "/api/comite/checkin" && req.method === "POST") {
+      const body = await readBody(req);
+      const desired = body.checked_in !== undefined ? !!body.checked_in : true;
+      const existing = await findRsvpByIdOrNum({ id: body.id, num: body.num });
+      if (!existing) {
+        return send(req, res, 404, { ok: false, error: "Aucun billet correspondant trouvé. Vérifiez le numéro ou recherchez par nom." });
+      }
+      if (existing.presence === "absent") {
+        return send(req, res, 400, { ok: false, error: `Le billet ${existing.num} (${existing.nom}) a été enregistré comme absent.` });
+      }
+
+      /* Détection anti-doublon à l'entrée : si déjà validé, on ne réécrit pas l'heure initiale */
+      if (desired && existing.checked_in) {
+        return send(req, res, 200, {
+          ok: true,
+          alreadyCheckedIn: true,
+          previousCheckedInAt: existing.checked_in_at || null,
+          entry: existing,
+        });
+      }
+
+      const updated = await setRsvpCheckin({ id: existing.id, checked_in: desired });
+      return send(req, res, 200, {
+        ok: true,
+        alreadyCheckedIn: false,
+        entry: updated,
+      });
+    }
+
+    return send(req, res, 404, { ok: false, error: "Route comité inconnue" });
   }
 
   /* --- Back office (protégé par header Authorization: Bearer uniquement) --- */

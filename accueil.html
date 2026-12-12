@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#003059" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Comité d'accueil · Validation des billets — Noël à Aboisso 2026</title>
+  <link rel="icon" href="/assets/light_the_world.webp" />
+  <link rel="stylesheet" href="/accueil.css?v=43" />
+</head>
+<body>
+  <!-- ÉCRAN DE CONNEXION COMITÉ -->
+  <main id="comite-login" class="login-wrap">
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="/assets/light_the_world.webp" alt="Éclairer le Monde" class="brand-logo" />
+        <div>
+          <span class="kicker">District d'Aboisso · 24 Décembre 2026</span>
+          <h1>Comité d'accueil</h1>
+        </div>
+      </div>
+
+      <p class="login-desc">
+        Espace réservé aux membres du comité pour <strong>scanner et valider les billets d'entrée</strong> à la Salle des fêtes de la mairie d'Aboisso.
+      </p>
+
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label for="comite-pass">Code d'accès du comité</label>
+        <input
+          id="comite-pass"
+          type="password"
+          placeholder="Entrez le code du comité"
+          autocomplete="current-password"
+          required
+        />
+        <p id="login-err" class="err-msg hidden" role="alert"></p>
+        <button id="login-btn" type="submit" class="btn btn-primary btn-lg btn-wide">
+          🔓 Accéder à la validation
+        </button>
+      </form>
+
+      <a href="/" class="back-link">← Retour au site d'invitation</a>
+    </div>
+  </main>
+
+  <!-- APPLICATION COMITÉ D'ACCUEIL -->
+  <div id="comite-app" class="app-shell hidden">
+    <!-- Barre supérieure fixe -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="tb-brand">
+          <img src="/assets/light_the_world.webp" alt="" class="tb-logo" />
+          <div>
+            <strong>Comité d'accueil</strong>
+            <small>Noël à Aboisso · 24/12/2026</small>
+          </div>
+        </div>
+        <div class="tb-actions">
+          <span id="live-pill" class="live-pill" title="Personnes actuellement en salle">✅ 0 en salle</span>
+          <button id="btn-refresh" type="button" class="icon-btn" title="Actualiser la liste" aria-label="Actualiser">🔄</button>
+          <button id="btn-logout" type="button" class="icon-btn" title="Déconnexion" aria-label="Déconnexion">🚪</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-wrap">
+      <!-- Compteurs en direct -->
+      <section class="stats-card" aria-label="Suivi des arrivées">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">Personnes en salle</span>
+            <strong id="st-people" class="stat-val stat-green">0</strong>
+            <small id="st-people-sub">sur 0 attendues</small>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Billets validés</span>
+            <strong id="st-tickets" class="stat-val stat-navy">0</strong>
+            <small id="st-tickets-sub">sur 0 inscrits</small>
+          </div>
+        </div>
+        <div class="prog-track" aria-hidden="true">
+          <div id="prog-bar" class="prog-bar" style="width: 0%"></div>
+        </div>
+        <div class="stats-foot">
+          <span id="st-percent">0 % des inscrits arrivés</span>
+          <span id="st-updated">Synchronisé</span>
+        </div>
+      </section>
+
+      <!-- Zone principale : Scanner QR + Recherche / Saisie N° -->
+      <section class="scanner-card" aria-label="Validation de billet">
+        <div class="scan-cta-row">
+          <button id="btn-scan-qr" type="button" class="btn btn-crimson btn-lg btn-wide">
+            📷 Scanner un QR Code
+          </button>
+        </div>
+
+        <!-- Caméra QR en direct -->
+        <div id="qr-box" class="qr-box hidden">
+          <div class="qr-video-wrap">
+            <video id="qr-video" playsinline muted autoplay></video>
+            <div class="qr-reticle" aria-hidden="true"></div>
+          </div>
+          <div class="qr-bar">
+            <span id="qr-status">Pointez la caméra vers le QR Code du billet…</span>
+            <button id="btn-stop-qr" type="button" class="btn btn-soft btn-sm">✕ Fermer</button>
+          </div>
+        </div>
+
+        <!-- Saisie numéro ou recherche instantanée -->
+        <form id="code-form" class="code-form" autocomplete="off">
+          <div class="search-wrap">
+            <input
+              id="q-input"
+              type="search"
+              placeholder="N° billet (ex. 001), nom, invité ou tél…"
+              aria-label="Numéro de billet, nom, invité ou téléphone"
+              autocomplete="off"
+            />
+            <button id="btn-clear-q" type="button" class="clear-btn hidden" aria-label="Effacer">✕</button>
+          </div>
+          <button type="submit" class="btn btn-primary btn-md">✅ Valider le code</button>
+        </form>
+
+        <!-- Bannière de résultat instantané (Vert / Orange déjà validé / Rouge introuvable) -->
+        <div id="scan-banner" class="scan-banner hidden" role="status" aria-live="assertive"></div>
+      </section>
+
+      <!-- Filtres & Liste des billets -->
+      <section class="list-section" aria-label="Liste des participants">
+        <div class="filter-row">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="pending">
+              ⏳ En attente <span id="cnt-pending" class="tab-cnt">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="checked">
+              ✅ En salle <span id="cnt-checked" class="tab-cnt">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="all">
+              📋 Tous <span id="cnt-all" class="tab-cnt">0</span>
+            </button>
+          </div>
+
+          <select id="branch-filter" class="branch-select" aria-label="Filtrer par branche">
+            <option value="">Toutes les branches</option>
+            <option value="Branche d'Aboisso 1">Branche d'Aboisso 1</option>
+            <option value="Branche d'Aboisso 2">Branche d'Aboisso 2</option>
+            <option value="Branche d'Ayamé">Branche d'Ayamé</option>
+            <option value="Branche de Maféré">Branche de Maféré</option>
+            <option value="Branche de Rive gauche">Branche de Rive gauche</option>
+            <option value="__ami__">🤝 Amis / Visiteurs</option>
+          </select>
+        </div>
+
+        <div id="ticket-list" class="ticket-list"></div>
+        <div id="empty-state" class="empty-state hidden">
+          Aucun billet ne correspond à ce filtre.
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/accueil.js?v=43"></script>
+</body>
+</html>

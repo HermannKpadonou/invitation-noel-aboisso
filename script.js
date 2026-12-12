@@ -927,6 +927,22 @@ function drawElwFrame(x, W, H) {
     btn.href = num ? `https://wa.me/${num}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
   }
 
+  function updateInviteRowLabels() {
+    const isMembre = (statutSelect?.value || "membre") === "membre";
+    Array.from(invList.children).forEach((row, idx) => {
+      const nomLbl = row.querySelector("label.inv-nom-lbl");
+      const telLbl = row.querySelector("label.inv-tel-lbl");
+      if (nomLbl) {
+        nomLbl.textContent = idx === 0
+          ? (isMembre ? "Nom et prénom de votre invité *" : "Nom et prénom de votre invité")
+          : "Autre invité";
+      }
+      if (telLbl) {
+        telLbl.textContent = "Son numéro WhatsApp / téléphone *";
+      }
+    });
+  }
+
   function addInviteRow() {
     invCounter += 1;
     const idNom = `inv-nom-${invCounter}`;
@@ -935,11 +951,11 @@ function drawElwFrame(x, W, H) {
     row.className = "inv-row";
     row.innerHTML = `
       <div class="field">
-        <label for="${idNom}">${invCounter === 1 ? "Nom et prénom de votre invité (facultatif)" : "Autre invité"}</label>
+        <label class="inv-nom-lbl" for="${idNom}">Nom et prénom de votre invité *</label>
         <input id="${idNom}" class="inv-nom" type="text" maxlength="80" placeholder="Ex. Koffi Yao" />
       </div>
       <div class="field">
-        <label for="${idTel}">Son WhatsApp (facultatif)</label>
+        <label class="inv-tel-lbl" for="${idTel}">Son numéro WhatsApp / téléphone *</label>
         <input id="${idTel}" class="inv-tel" type="tel" inputmode="tel" placeholder="07 00 00 00 00" />
       </div>
       <button class="inv-x" type="button" title="Retirer" aria-label="Retirer cet invité">✕</button>
@@ -948,6 +964,7 @@ function drawElwFrame(x, W, H) {
     row.querySelector(".inv-x").addEventListener("click", () => {
       row.remove();
       if (!invList.children.length) addInviteRow();
+      updateInviteRowLabels();
       updateLiveTicketPreview();
     });
     const nEl = row.querySelector(".inv-nom");
@@ -956,9 +973,13 @@ function drawElwFrame(x, W, H) {
       setFieldError(errInvites, "");
       updateLiveTicketPreview();
     });
+    tEl.addEventListener("input", () => {
+      setFieldError(errInvites, "");
+    });
     nEl.addEventListener("change", () => checkInviteRow(row));
     tEl.addEventListener("change", () => checkInviteRow(row));
     invList.appendChild(row);
+    updateInviteRowLabels();
     return row;
   }
 
@@ -967,7 +988,7 @@ function drawElwFrame(x, W, H) {
     for (const row of Array.from(invList.children)) {
       const nom = row.querySelector(".inv-nom")?.value.trim() || "";
       const tel = row.querySelector(".inv-tel")?.value.trim() || "";
-      if (nom || tel) out.push({ type: "ami", nom, tel });
+      if (nom || tel) out.push({ type: "ami", nom, tel, row });
     }
     return out;
   }
@@ -985,6 +1006,11 @@ function drawElwFrame(x, W, H) {
     const tel = row.querySelector(".inv-tel")?.value.trim() || "";
     if (!nom && !tel) { rowMsg(row, ""); return; }
     if (!nom) { rowMsg(row, "Indiquez aussi le nom de votre invité 🙏"); return; }
+    if (!tel) { rowMsg(row, "Indiquez aussi le numéro de téléphone de votre invité 📱"); return; }
+    if (!isValidIvorianOrIntlPhone(tel)) {
+      rowMsg(row, "Numéro invalide — utilisez 10 chiffres (01, 05, 07…) ou +225");
+      return;
+    }
     try {
       const res = await fetch("/api/invites/check", {
         method: "POST",
@@ -1022,9 +1048,10 @@ function drawElwFrame(x, W, H) {
     }
     if (invDesc) {
       invDesc.textContent = isMembre
-        ? "En tant que membre, inscrivez au moins un proche invité (ami de l'Église, voisin, parent ou membre moins pratiquant)"
-        : "Si vous venez avec un proche ou un membre de votre famille, inscrivez son nom ici (facultatif)";
+        ? "En tant que membre, inscrivez le nom et le numéro de téléphone d'au moins un proche invité (ami, voisin, parent ou membre moins pratiquant)"
+        : "Si vous venez avec un proche, inscrivez son nom et son numéro de téléphone ici (facultatif)";
     }
+    updateInviteRowLabels();
 
     if (accompInput) {
       const minP = isMembre && isPresent ? 2 : 1;
@@ -1274,16 +1301,35 @@ function drawElwFrame(x, W, H) {
       return;
     }
 
-    /* 4. Invités (au moins 1 invité obligatoire pour les membres ; facultatif pour les amis/visiteurs) */
+    /* 4. Invités (au moins 1 invité obligatoire pour les membres ; téléphone obligatoire pour chaque invité) */
     const invites = presence === "present" ? collectInvites() : [];
+    const incompleteName = invites.find((i) => !i.nom || i.nom.length < 2);
+    if (incompleteName) {
+      setFieldError(errInvites, "Veuillez indiquer le nom et prénom complet de votre invité(e) (au moins 2 caractères) 🙏");
+      incompleteName.row?.querySelector(".inv-nom")?.focus();
+      return;
+    }
     const namedInvites = invites.filter((i) => i.nom && i.nom.length >= 2);
     if (statut === "membre" && presence === "present" && namedInvites.length < 1) {
-      setFieldError(errInvites, "En tant que membre, veuillez indiquer le nom d'au moins une personne invitée (ami, voisin ou membre moins pratiquant) 🙏");
+      setFieldError(errInvites, "En tant que membre, veuillez indiquer le nom et le numéro de téléphone d'au moins une personne invitée 🙏");
       invList.querySelector(".inv-nom")?.focus();
       return;
     }
+    const missingTel = namedInvites.find((i) => !i.tel);
+    if (missingTel) {
+      setFieldError(errInvites, `Veuillez indiquer le numéro de téléphone de votre invité(e) (« ${missingTel.nom} ») 📱`);
+      missingTel.row?.querySelector(".inv-tel")?.focus();
+      return;
+    }
+    const invalidTel = namedInvites.find((i) => !isValidIvorianOrIntlPhone(i.tel));
+    if (invalidTel) {
+      setFieldError(errInvites, `Le numéro de « ${invalidTel.nom} » est invalide. Utilisez 10 chiffres (01, 05, 07…) ou +225.`);
+      invalidTel.row?.querySelector(".inv-tel")?.focus();
+      return;
+    }
+    const cleanInvites = namedInvites.map(({ type, nom: invNom, tel: invTel }) => ({ type, nom: invNom, tel: invTel }));
 
-    const minPeople = presence === "present" ? Math.max(statut === "membre" ? 2 : 1, 1 + namedInvites.length) : 1;
+    const minPeople = presence === "present" ? Math.max(statut === "membre" ? 2 : 1, 1 + cleanInvites.length) : 1;
     const rawPeople = parseInt(accompInput?.value || String(minPeople), 10) || minPeople;
     const peopleCount = presence === "present" ? Math.min(Math.max(rawPeople, minPeople), 30) : 1;
     const childrenCount = presence === "present"
@@ -1304,11 +1350,11 @@ function drawElwFrame(x, W, H) {
       branche: statut === "membre" ? branche : "",
       localite: ($("#f-localite")?.value || "").trim(),
       note: ($("#f-note")?.value || "").trim(),
-      invites: namedInvites,
-      ami_nom: namedInvites[0]?.nom || "",
-      ami_tel: namedInvites[0]?.tel || "",
-      inactif_nom: namedInvites[1]?.nom || "",
-      inactif_tel: namedInvites[1]?.tel || "",
+      invites: cleanInvites,
+      ami_nom: cleanInvites[0]?.nom || "",
+      ami_tel: cleanInvites[0]?.tel || "",
+      inactif_nom: cleanInvites[1]?.nom || "",
+      inactif_tel: cleanInvites[1]?.tel || "",
       at: new Date().toISOString(),
     };
 

@@ -2,13 +2,13 @@
    Service Worker (PWA & Billet Hors-Ligne)
    Éclairer le Monde — Noël à Aboisso (24 Décembre 2026)
    ========================================================= */
-const CACHE_NAME = "noel-aboisso-v42";
+const CACHE_NAME = "noel-aboisso-v43";
 const CORE_ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=42",
-  "/script.js?v=42",
-  "/assets/shared.js?v=42",
+  "/styles.css?v=43",
+  "/script.js?v=43",
+  "/assets/shared.js?v=43",
   "/assets/qrcode-generator.js",
   "/assets/light_the_world.webp",
   "/assets/pattern-light.svg",
@@ -38,14 +38,18 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  /* Ne pas mettre en cache les vidéos MP4 lourdes, les MP3, les routes admin ou push */
+  /* Ne pas mettre en cache les vidéos MP4 lourdes, les MP3, les routes admin, comité ou push */
   if (
     url.pathname.endsWith(".mp4") ||
     url.pathname.endsWith(".mp3") ||
     url.pathname.startsWith("/api/admin") ||
+    url.pathname.startsWith("/api/comite") ||
     url.pathname.startsWith("/api/push") ||
     url.pathname.startsWith("/api/cron") ||
-    url.pathname === "/admin.html"
+    url.pathname === "/admin.html" ||
+    url.pathname === "/accueil.html" ||
+    url.pathname === "/accueil" ||
+    url.pathname === "/comite"
   ) {
     return;
   }
