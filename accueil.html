@@ -13,7 +13,7 @@
   <link rel="manifest" href="/accueil.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-accueil-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-accueil-180.png" />
-  <link rel="stylesheet" href="/accueil.css?v=45" />
+  <link rel="stylesheet" href="/accueil.css?v=46" />
 </head>
 <body>
   <!-- ÉCRAN DE CONNEXION COMITÉ -->
@@ -76,6 +76,15 @@
     </header>
 
     <main class="main-wrap">
+      <!-- Barre d'état hors-ligne & file de synchronisation -->
+      <section id="offline-bar" class="offline-bar hidden" role="status" aria-live="polite">
+        <div class="ob-text">
+          <strong id="ob-title">📡 Mode hors-ligne actif</strong>
+          <small id="ob-sub">Vos pointages et inscriptions sont sauvegardés sur ce téléphone.</small>
+        </div>
+        <button id="btn-sync-now" type="button" class="btn btn-sm btn-primary hidden">☁️ Synchroniser</button>
+      </section>
+
       <!-- Bandeau d'installation sur téléphone (masqué automatiquement une fois installé) -->
       <section id="install-banner" class="install-banner hidden" aria-label="Installer l'application">
         <div class="ib-left">
@@ -344,6 +353,6 @@
     </div>
   </div>
 
-  <script src="/accueil.js?v=45"></script>
+  <script src="/accueil.js?v=46"></script>
 </body>
 </html>

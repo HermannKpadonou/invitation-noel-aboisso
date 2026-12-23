@@ -2,7 +2,7 @@
    Service Worker (PWA & Billet Hors-Ligne)
    Éclairer le Monde — Noël à Aboisso (24 Décembre 2026)
    ========================================================= */
-const CACHE_NAME = "noel-aboisso-v45";
+const CACHE_NAME = "noel-aboisso-v46";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -12,11 +12,17 @@ const CORE_ASSETS = [
   "/assets/qrcode-generator.js",
   "/assets/light_the_world.webp",
   "/assets/icon-noel-192.png",
+  "/assets/icon-accueil-180.png",
   "/assets/icon-accueil-192.png",
+  "/assets/icon-accueil-512.png",
   "/assets/pattern-light.svg",
   "/assets/pattern-white.svg",
   "/manifest.json",
   "/accueil.webmanifest",
+  "/accueil",
+  "/accueil.html",
+  "/accueil.css?v=46",
+  "/accueil.js?v=46",
 ];
 
 self.addEventListener("install", (event) => {
@@ -74,8 +80,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  /* Pages HTML et données publiques : toujours frais depuis le réseau (no-store), repli Hors-Ligne */
-  const netReq = request.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith(".html")
+  /* Pages HTML et ressources applicatives : toujours frais depuis le réseau (no-store), repli Hors-Ligne dédié */
+  const isAccueilRoute =
+    url.pathname === "/accueil" ||
+    url.pathname === "/accueil/" ||
+    url.pathname === "/accueil.html" ||
+    url.pathname === "/comite" ||
+    url.pathname === "/comite/";
+  const netReq = request.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith(".html") || isAccueilRoute
     ? new Request(request, { cache: "no-store" })
     : request;
   event.respondWith(
@@ -88,7 +100,11 @@ self.addEventListener("fetch", (event) => {
         return res;
       })
       .catch(() =>
-        caches.match(request).then((cached) => cached || caches.match("/index.html"))
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (isAccueilRoute) return caches.match("/accueil.html");
+          return caches.match("/index.html");
+        })
       )
   );
 });

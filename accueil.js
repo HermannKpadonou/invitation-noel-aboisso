@@ -4,11 +4,17 @@
    ========================================================= */
 (() => {
   const TOKEN_KEY = "elw_comite_token_v1";
+  const CACHE_KEY = "elw_comite_cache_v1";
+  const QUEUE_KEY = "elw_comite_queue_v1";
   const $ = (s) => document.querySelector(s);
 
   let TOKEN = localStorage.getItem(TOKEN_KEY) || "";
+  let SERVER_TICKETS = [];
   let TICKETS = [];
   let STATS = { totalTickets: 0, checkedInTickets: 0, expectedPeople: 0, checkedInPeople: 0, goal: 520 };
+  let OFFLINE_QUEUE = [];
+  let isSyncing = false;
+  let lastSyncAt = "";
   let activeTab = "pending";
   let qrStream = null;
   let qrActive = false;
@@ -38,6 +44,166 @@
     } catch {
       return "";
     }
+  }
+
+  /* --- Persistance locale (cache des billets + file d'attente hors-ligne) --- */
+  function loadQueueFromStorage() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveQueueToStorage() {
+    try {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(OFFLINE_QUEUE));
+    } catch { /* quota plein */ }
+  }
+
+  function loadCacheFromStorage() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+      if (raw && Array.isArray(raw.tickets)) return raw;
+    } catch { /* corrompu */ }
+    return null;
+  }
+
+  function saveCacheToStorage(tickets, stats) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        tickets,
+        stats,
+        savedAt: new Date().toISOString(),
+      }));
+    } catch { /* quota plein */ }
+  }
+
+  function makeLocalTempNum(nom, tel) {
+    const cleanWord = normSearch(nom || "INVITE")
+      .replace(/[^a-z0-9\s]/g, "")
+      .trim()
+      .split(/\s+/)[0] || "INVITE";
+    const prefix = cleanWord.slice(0, 8).toUpperCase();
+    const digits = String(tel || "").replace(/\D/g, "");
+    const last4 = digits.length >= 4 ? digits.slice(-4) : "0000";
+    const hlIdx = OFFLINE_QUEUE.filter((o) => o.type === "register").length + 1;
+    return `${prefix}-${last4}-HL${String(hlIdx).padStart(2, "0")}`;
+  }
+
+  function findTicketInList(list, { id, num }) {
+    if (id !== undefined && id !== null && String(id) !== "") {
+      const byId = list.find((t) => String(t.id) === String(id));
+      if (byId) return byId;
+    }
+    const cleanNum = String(num || "").trim().toUpperCase();
+    if (!cleanNum) return null;
+    const exact = list.find((t) => String(t.num || "").toUpperCase() === cleanNum);
+    if (exact) return exact;
+    if (/^\d{1,5}$/.test(cleanNum)) {
+      const suffix = `-${String(parseInt(cleanNum, 10)).padStart(3, "0")}`;
+      return list.find((t) => String(t.num || "").toUpperCase().endsWith(suffix)) || null;
+    }
+    return null;
+  }
+
+  function rebuildMergedTickets() {
+    const merged = SERVER_TICKETS.map((t) => ({ ...t, pendingSync: false }));
+
+    for (const op of OFFLINE_QUEUE) {
+      if (op.type === "register" && op.payload) {
+        const p = op.payload;
+        merged.push({
+          id: op.localId,
+          num: op.tempNum,
+          nom: p.nom,
+          tel: p.tel || "",
+          statut: p.statut || "ami",
+          branche: p.branche || "",
+          localite: p.domicile || "",
+          invited_by: p.invited_by || "",
+          people: p.people || 1,
+          children: 0,
+          note: p.invited_by
+            ? `Inscrit hors-ligne — Invité par : ${p.invited_by}`
+            : "Inscrit hors-ligne (en attente de synchro)",
+          invites: [],
+          checked_in: !!p.check_in_now,
+          checked_in_at: p.check_in_now ? op.queuedAt : null,
+          pendingSync: true,
+        });
+      } else if (op.type === "checkin") {
+        const target = findTicketInList(merged, { id: op.id, num: op.num });
+        if (target) {
+          target.checked_in = !!op.checked_in;
+          target.checked_in_at = op.checked_in ? op.queuedAt : null;
+          target.pendingSync = true;
+        }
+      }
+    }
+
+    TICKETS = merged;
+    const checked = TICKETS.filter((t) => t.checked_in);
+    STATS = {
+      ...STATS,
+      totalTickets: TICKETS.length,
+      checkedInTickets: checked.length,
+      expectedPeople: TICKETS.reduce((s, t) => s + (t.people || 1), 0),
+      checkedInPeople: checked.reduce((s, t) => s + (t.people || 1), 0),
+    };
+  }
+
+  function updateOfflineBar() {
+    const bar = $("#offline-bar");
+    const title = $("#ob-title");
+    const sub = $("#ob-sub");
+    const syncBtn = $("#btn-sync-now");
+    if (!bar) return;
+
+    const offline = !navigator.onLine;
+    const pending = OFFLINE_QUEUE.length;
+
+    if (!offline && pending === 0) {
+      bar.classList.add("hidden");
+      bar.classList.remove("is-syncing");
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    if (isSyncing) {
+      bar.classList.add("is-syncing");
+      if (title) title.textContent = `☁️ Synchronisation en cours (${pending} action${pending > 1 ? "s" : ""})…`;
+      if (sub) sub.textContent = "Envoi des pointages et inscriptions enregistrés hors-ligne vers le serveur.";
+      syncBtn?.classList.add("hidden");
+    } else if (offline) {
+      bar.classList.remove("is-syncing");
+      if (title) {
+        title.textContent = pending > 0
+          ? `📡 Mode hors-ligne — ${pending} action${pending > 1 ? "s" : ""} en attente`
+          : "📡 Mode hors-ligne actif";
+      }
+      if (sub) {
+        sub.textContent = "Pointages et inscriptions fonctionnent normalement et seront synchronisés automatiquement dès le retour d'Internet.";
+      }
+      syncBtn?.classList.add("hidden");
+    } else {
+      bar.classList.add("is-syncing");
+      if (title) title.textContent = `☁️ ${pending} action${pending > 1 ? "s" : ""} hors-ligne prête${pending > 1 ? "s" : ""} à synchroniser`;
+      if (sub) sub.textContent = "Connexion rétablie — cliquez pour envoyer immédiatement si la synchro ne démarre pas.";
+      if (syncBtn) {
+        syncBtn.textContent = `☁️ Synchroniser (${pending})`;
+        syncBtn.classList.remove("hidden");
+      }
+    }
+  }
+
+  function applyLocalStateAndRender() {
+    rebuildMergedTickets();
+    refreshInvitantDatalist();
+    renderStats();
+    renderList();
+    updateOfflineBar();
   }
 
   /* Son doux de confirmation (Web Audio API — fonctionne sans fichier MP3) */
@@ -86,13 +252,22 @@
     const headers = { ...(opts.headers || {}) };
     if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const res = await fetch(url, { ...opts, headers, cache: "no-store" });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && TOKEN) {
-      logout("Votre session comité a expiré. Veuillez vous reconnecter.");
-      throw new Error("Session expirée");
+    const ctrl = new AbortController();
+    const timeoutMs = opts.timeoutMs || 7000;
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...opts, headers, cache: "no-store", signal: ctrl.signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && TOKEN) {
+        logout("Votre session comité a expiré. Veuillez vous reconnecter.");
+        const err = new Error("Session expirée");
+        err.isAuthError = true;
+        throw err;
+      }
+      return { status: res.status, data };
+    } finally {
+      clearTimeout(timer);
     }
-    return { status: res.status, data };
   }
 
   function showBanner(kind, title, details) {
@@ -119,17 +294,133 @@
   function showApp() {
     $("#comite-login")?.classList.add("hidden");
     $("#comite-app")?.classList.remove("hidden");
-    loadList();
+    OFFLINE_QUEUE = loadQueueFromStorage();
+    const cached = loadCacheFromStorage();
+    if (cached) {
+      SERVER_TICKETS = cached.tickets || [];
+      STATS = cached.stats || STATS;
+      lastSyncAt = cached.savedAt || "";
+      applyLocalStateAndRender();
+      if ($("#st-updated") && lastSyncAt) {
+        $("#st-updated").textContent = navigator.onLine
+          ? `Cache de ${fmtHour(lastSyncAt)}…`
+          : `Hors-ligne · cache ${fmtHour(lastSyncAt)}`;
+      }
+    } else {
+      updateOfflineBar();
+    }
+    if (navigator.onLine) {
+      syncOfflineQueue({ silent: true }).then(() => loadList());
+    }
     if (!refreshTimer) {
-      refreshTimer = setInterval(() => loadList(true), 20000);
+      refreshTimer = setInterval(async () => {
+        if (!navigator.onLine) {
+          updateOfflineBar();
+          return;
+        }
+        if (OFFLINE_QUEUE.length > 0) {
+          await syncOfflineQueue({ silent: true });
+        }
+        loadList(true);
+      }, 20000);
     }
   }
 
   function logout(msg = "") {
+    if (OFFLINE_QUEUE.length > 0 && !msg) {
+      const ok = confirm(
+        `Attention : ${OFFLINE_QUEUE.length} action(s) hors-ligne ne sont pas encore synchronisées. Elles resteront sauvegardées sur cet appareil, mais la déconnexion empêchera leur envoi jusqu'à la reconnexion. Continuer ?`
+      );
+      if (!ok) return;
+    }
     TOKEN = "";
     localStorage.removeItem(TOKEN_KEY);
     showLogin(msg);
   }
+
+  /* --- Synchronisation automatique de la file hors-ligne --- */
+  async function syncOfflineQueue({ silent = false } = {}) {
+    if (isSyncing || !TOKEN || !navigator.onLine || OFFLINE_QUEUE.length === 0) {
+      updateOfflineBar();
+      return { synced: 0, remaining: OFFLINE_QUEUE.length };
+    }
+
+    isSyncing = true;
+    updateOfflineBar();
+    let synced = 0;
+    let skipped = 0;
+
+    try {
+      while (OFFLINE_QUEUE.length > 0 && navigator.onLine) {
+        const op = OFFLINE_QUEUE[0];
+        let res;
+        if (op.type === "register") {
+          res = await api("/api/comite/register", {
+            method: "POST",
+            body: JSON.stringify(op.payload),
+          });
+        } else if (op.type === "checkin") {
+          res = await api("/api/comite/checkin", {
+            method: "POST",
+            body: JSON.stringify({ id: op.id, num: op.num, checked_in: op.checked_in }),
+          });
+        } else {
+          OFFLINE_QUEUE.shift();
+          saveQueueToStorage();
+          continue;
+        }
+
+        if (res.status === 200 && res.data && res.data.ok) {
+          OFFLINE_QUEUE.shift();
+          saveQueueToStorage();
+          synced += 1;
+        } else if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+          /* Erreur définitive (ex. code inexistant) : on retire pour ne pas bloquer la file */
+          OFFLINE_QUEUE.shift();
+          saveQueueToStorage();
+          skipped += 1;
+        } else {
+          /* Erreur serveur temporaire (5xx / 429) : on réessaiera plus tard */
+          break;
+        }
+      }
+    } catch (err) {
+      if (err && err.isAuthError) return { synced, remaining: OFFLINE_QUEUE.length };
+      /* Coupure réseau pendant la synchro : le reste est préservé dans OFFLINE_QUEUE */
+    } finally {
+      isSyncing = false;
+      applyLocalStateAndRender();
+    }
+
+    if (synced > 0) {
+      await loadList(true);
+      if (!silent || OFFLINE_QUEUE.length === 0) {
+        playFeedback("ok");
+        const skipTxt = skipped > 0 ? ` (${skipped} code(s) ignoré(s))` : "";
+        showBanner(
+          "ok",
+          `☁️ Synchronisation réussie (${synced} action${synced > 1 ? "s" : ""})`,
+          `Tous les pointages et inscriptions hors-ligne ont été enregistrés sur le serveur${skipTxt}.`
+        );
+      }
+    }
+    return { synced, remaining: OFFLINE_QUEUE.length };
+  }
+
+  window.addEventListener("online", () => {
+    updateOfflineBar();
+    if (TOKEN) {
+      syncOfflineQueue({ silent: false }).then(() => loadList(true));
+    }
+  });
+  window.addEventListener("offline", () => {
+    updateOfflineBar();
+    if ($("#st-updated") && lastSyncAt) {
+      $("#st-updated").textContent = `Hors-ligne · cache ${fmtHour(lastSyncAt)}`;
+    }
+  });
+
+  $("#btn-sync-now")?.addEventListener("click", () => syncOfflineQueue({ silent: false }));
 
   /* --- Connexion Comité --- */
   $("#login-form")?.addEventListener("submit", async (e) => {
@@ -160,7 +451,7 @@
       }
     } catch {
       if (err) {
-        err.textContent = "Impossible de joindre le serveur. Vérifiez votre connexion Internet.";
+        err.textContent = "Connexion Internet requise pour la première identification du téléphone.";
         err.classList.remove("hidden");
       }
     } finally {
@@ -169,7 +460,12 @@
   });
 
   $("#btn-logout")?.addEventListener("click", () => logout());
-  $("#btn-refresh")?.addEventListener("click", () => loadList());
+  $("#btn-refresh")?.addEventListener("click", async () => {
+    if (OFFLINE_QUEUE.length > 0 && navigator.onLine) {
+      await syncOfflineQueue({ silent: false });
+    }
+    loadList();
+  });
 
   /* --- Chargement de la liste des billets --- */
   function refreshInvitantDatalist() {
@@ -182,20 +478,30 @@
 
   async function loadList(silent = false) {
     const btn = $("#btn-refresh");
+    if (!navigator.onLine) {
+      applyLocalStateAndRender();
+      if ($("#st-updated")) {
+        $("#st-updated").textContent = lastSyncAt ? `Hors-ligne · cache ${fmtHour(lastSyncAt)}` : "Hors-ligne";
+      }
+      return;
+    }
     if (btn && !silent) btn.textContent = "⏳";
     try {
       const { status, data } = await api("/api/comite/list");
       if (status === 200 && data.ok) {
-        TICKETS = data.tickets || [];
+        SERVER_TICKETS = data.tickets || [];
         STATS = data.stats || STATS;
-        refreshInvitantDatalist();
-        renderStats();
-        renderList();
-        const nowStr = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-        if ($("#st-updated")) $("#st-updated").textContent = `Mis à jour à ${nowStr}`;
+        lastSyncAt = new Date().toISOString();
+        saveCacheToStorage(SERVER_TICKETS, STATS);
+        applyLocalStateAndRender();
+        if ($("#st-updated")) $("#st-updated").textContent = `Mis à jour à ${fmtHour(lastSyncAt)}`;
       }
-    } catch { /* géré */ }
-    finally {
+    } catch {
+      applyLocalStateAndRender();
+      if ($("#st-updated")) {
+        $("#st-updated").textContent = lastSyncAt ? `Hors-ligne · cache ${fmtHour(lastSyncAt)}` : "Hors-ligne";
+      }
+    } finally {
       if (btn && !silent) btn.textContent = "🔄";
     }
   }
@@ -281,6 +587,9 @@
         : "";
       const noteHtml = t.note ? `<div class="tc-note">💬 ${esc(t.note)}</div>` : "";
 
+      const syncPill = t.pendingSync
+        ? `<span class="sync-pill" title="En attente de synchronisation serveur">📡 Hors-ligne</span>`
+        : "";
       const actionHtml = t.checked_in
         ? `<span class="checked-badge">✅ En salle · ${esc(fmtHour(t.checked_in_at))}</span>
            <button type="button" class="btn btn-soft btn-sm" data-undo-id="${t.id}">↩️ Annuler</button>`
@@ -289,7 +598,7 @@
       card.innerHTML = `
         <div class="tc-top">
           <div>
-            <span class="tc-code">N° ${esc(t.num)}</span>
+            <span class="tc-code">N° ${esc(t.num)}</span>${syncPill}
             <h3 class="tc-name">${esc(t.nom)}</h3>
           </div>
           <span class="tc-people">${t.people} pers.${esc(childTxt)}</span>
@@ -309,8 +618,111 @@
     container.appendChild(frag);
   }
 
+  /* --- Pointage local hors-ligne (avec détection anti-doublon et mise en file) --- */
+  function handleOfflineCheckin({ id, num, checked_in = true }) {
+    const nowIso = new Date().toISOString();
+    const target = findTicketInList(TICKETS, { id, num });
+
+    /* Cas 1 : billet créé hors-ligne pas encore envoyé au serveur */
+    if (target && String(target.id).startsWith("offline-")) {
+      const regOp = OFFLINE_QUEUE.find((o) => o.type === "register" && o.localId === target.id);
+      if (regOp && regOp.payload) {
+        if (checked_in && regOp.payload.check_in_now) {
+          playFeedback("warn");
+          showBanner(
+            "warn",
+            `⚠️ BILLET DÉJÀ VALIDÉ !`,
+            `${target.nom} (N° ${target.num}) est déjà validé en salle (en attente de synchro).`
+          );
+          return;
+        }
+        regOp.payload.check_in_now = !!checked_in;
+        saveQueueToStorage();
+        applyLocalStateAndRender();
+        playFeedback(checked_in ? "ok" : "warn");
+        showBanner(
+          checked_in ? "ok" : "warn",
+          checked_in ? `✅ ENTRÉE VALIDÉE (HORS-LIGNE) — ${target.nom}` : `↩️ Validation annulée (hors-ligne) — ${target.nom}`,
+          `Billet provisoire ${target.num} · sera synchronisé automatiquement dès le retour d'Internet.`
+        );
+        return;
+      }
+    }
+
+    /* Cas 2 : billet connu dans le cache local */
+    if (target) {
+      if (checked_in && target.checked_in) {
+        playFeedback("warn");
+        const h = fmtHour(target.checked_in_at);
+        showBanner(
+          "warn",
+          `⚠️ BILLET DÉJÀ VALIDÉ ${h ? `à ${h}` : ""} !`,
+          `${target.nom} (N° ${target.num}) · ${target.people || 1} personne(s). Vérifiez qu'il ne s'agit pas d'un doublon.`
+        );
+        return;
+      }
+
+      /* Déduplication si une action hors-ligne existait déjà pour le même billet */
+      OFFLINE_QUEUE = OFFLINE_QUEUE.filter(
+        (o) => !(o.type === "checkin" && String(o.id) === String(target.id))
+      );
+      OFFLINE_QUEUE.push({
+        opId: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: "checkin",
+        id: target.id,
+        num: target.num,
+        checked_in: !!checked_in,
+        queuedAt: nowIso,
+      });
+      saveQueueToStorage();
+      applyLocalStateAndRender();
+
+      const companions = (target.invites || []).map((i) => i.nom).filter(Boolean).join(", ");
+      const compTxt = companions ? ` · Invité(s) : ${companions}` : "";
+      playFeedback(checked_in ? "ok" : "warn");
+      showBanner(
+        checked_in ? "ok" : "warn",
+        checked_in
+          ? `✅ ENTRÉE VALIDÉE (HORS-LIGNE) — ${target.nom}`
+          : `↩️ Validation annulée (hors-ligne) — ${target.nom}`,
+        `Billet N° ${target.num} · ${target.people || 1} personne(s)${compTxt} · Sauvegardé sur le téléphone (synchro auto dès retour réseau).`
+      );
+      return;
+    }
+
+    /* Cas 3 : code scanné hors-ligne absent du cache (ex. inscrit juste avant la coupure) */
+    if (num && checked_in) {
+      OFFLINE_QUEUE.push({
+        opId: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: "checkin",
+        id: null,
+        num: String(num).toUpperCase(),
+        checked_in: true,
+        queuedAt: nowIso,
+      });
+      saveQueueToStorage();
+      applyLocalStateAndRender();
+      playFeedback("warn");
+      showBanner(
+        "warn",
+        `📡 BILLET N° ${String(num).toUpperCase()} ENREGISTRÉ HORS-LIGNE`,
+        "Ce numéro ne figurait pas encore dans le cache local : il sera vérifié et validé automatiquement dès le retour d'Internet."
+      );
+      return;
+    }
+
+    playFeedback("err");
+    showBanner("err", "❌ Billet introuvable hors-ligne", "Ce participant n'est pas dans la liste en cache. Utilisez « ➕ Inscrire sur place ».");
+  }
+
   /* --- Validation / Annulation d'un billet --- */
   async function performCheckin({ id, num, checked_in = true }) {
+    /* Billet créé hors-ligne pas encore synchronisé, ou téléphone hors-ligne -> traitement local immédiat */
+    if (!navigator.onLine || (id && String(id).startsWith("offline-"))) {
+      handleOfflineCheckin({ id, num, checked_in });
+      return;
+    }
+
     try {
       const { status, data } = await api("/api/comite/checkin", {
         method: "POST",
@@ -347,9 +759,10 @@
       }
 
       await loadList(true);
-    } catch {
-      playFeedback("err");
-      showBanner("err", "❌ Erreur réseau", "Impossible de joindre le serveur. Réessayez dans un instant.");
+    } catch (err) {
+      if (err && err.isAuthError) return;
+      /* Coupure réseau ou délai dépassé -> bascule fluide en mode hors-ligne sans perte */
+      handleOfflineCheckin({ id, num, checked_in });
     }
   }
 
@@ -661,6 +1074,39 @@
     renderList();
   });
 
+  function handleOfflineRegister(payload) {
+    const nowIso = new Date().toISOString();
+    const localId = `offline-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const tempNum = makeLocalTempNum(payload.nom, payload.tel);
+    OFFLINE_QUEUE.push({
+      opId: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: "register",
+      localId,
+      tempNum,
+      payload,
+      queuedAt: nowIso,
+    });
+    saveQueueToStorage();
+    applyLocalStateAndRender();
+
+    closeWalkinModal();
+    if (qInput && qInput.value.trim()) {
+      qInput.value = "";
+      clearBtn?.classList.add("hidden");
+    }
+
+    playFeedback("ok");
+    const invTxt = payload.invited_by ? ` · Invité par : ${payload.invited_by}` : "";
+    const locTxt = payload.domicile ? ` · Domicile : ${payload.domicile}` : "";
+    showBanner(
+      "ok",
+      payload.check_in_now
+        ? `✅ INSCRIT ET VALIDÉ (HORS-LIGNE) — ${payload.nom}`
+        : `✅ PARTICIPANT INSCRIT (HORS-LIGNE) — ${payload.nom}`,
+      `Billet provisoire ${tempNum} · ${payload.people || 1} personne(s)${locTxt}${invTxt} · Synchronisation auto dès le retour d'Internet.`
+    );
+  }
+
   wkForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const nom = (wkNom?.value || "").trim();
@@ -682,6 +1128,23 @@
     if (tel.replace(/\D/g, "").length < 8) return showWkErr("Veuillez saisir un numéro de téléphone valide (au moins 8 chiffres).");
     if (domicile.length < 2) return showWkErr("Veuillez indiquer le domicile / quartier du participant.");
 
+    const payload = {
+      nom,
+      tel,
+      domicile,
+      invited_by,
+      statut: wkStatut,
+      branche,
+      people,
+      check_in_now,
+    };
+
+    /* Si le téléphone est déjà hors-ligne -> sauvegarde locale immédiate sans attendre */
+    if (!navigator.onLine) {
+      handleOfflineRegister(payload);
+      return;
+    }
+
     if (wkSubmit) {
       wkSubmit.disabled = true;
       wkSubmit.textContent = "⏳ Enregistrement…";
@@ -690,16 +1153,7 @@
     try {
       const { status, data } = await api("/api/comite/register", {
         method: "POST",
-        body: JSON.stringify({
-          nom,
-          tel,
-          domicile,
-          invited_by,
-          statut: wkStatut,
-          branche,
-          people,
-          check_in_now,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (status !== 200 || !data.ok || !data.entry) {
@@ -727,9 +1181,10 @@
       );
 
       await loadList(true);
-    } catch {
-      playFeedback("err");
-      showWkErr("Erreur réseau. Vérifiez la connexion Internet puis réessayez.");
+    } catch (err) {
+      if (err && err.isAuthError) return;
+      /* Coupure réseau pendant l'envoi -> bascule automatique hors-ligne sans perdre la saisie */
+      handleOfflineRegister(payload);
     } finally {
       if (wkSubmit) {
         wkSubmit.disabled = false;

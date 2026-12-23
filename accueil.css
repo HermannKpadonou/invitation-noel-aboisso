@@ -872,12 +872,57 @@ html, body {
   font-size: 0.82rem;
 }
 
+/* --- Mode Hors-Ligne & file de synchronisation --- */
+.offline-bar {
+  border-radius: var(--radius);
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  background: #fff6e5;
+  border: 1.5px solid #f0c06c;
+  color: #7c3a04;
+  box-shadow: 0 3px 10px rgba(180, 83, 9, 0.1);
+}
+.offline-bar.is-syncing {
+  background: #eaf5fa;
+  border-color: #8bc4da;
+  color: var(--navy);
+}
+.ob-text strong {
+  display: block;
+  font-size: 0.88rem;
+  line-height: 1.25;
+}
+.ob-text small {
+  display: block;
+  font-size: 0.77rem;
+  opacity: 0.9;
+  margin-top: 0.12rem;
+}
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.35rem;
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  background: #fff3d6;
+  color: #92400e;
+  border: 1px solid #f2c97d;
+  vertical-align: middle;
+}
+
 @media (max-width: 520px) {
   .scan-cta-row { grid-template-columns: 1fr; }
   .code-form button[type="submit"] { width: 100%; }
   .branch-select { width: 100%; }
-  .install-banner { flex-wrap: wrap; }
+  .install-banner, .offline-bar { flex-wrap: wrap; }
   .ib-actions { width: 100%; justify-content: flex-end; }
+  .offline-bar .btn { width: 100%; }
   .modal-backdrop { align-items: flex-end; padding: 0; }
   .modal-sheet {
     border-radius: 22px 22px 0 0;
