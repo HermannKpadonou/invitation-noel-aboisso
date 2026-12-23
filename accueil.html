@@ -2,19 +2,25 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#003059" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Accueil Noël" />
   <meta name="robots" content="noindex, nofollow" />
   <title>Comité d'accueil · Validation des billets — Noël à Aboisso 2026</title>
-  <link rel="icon" href="/assets/light_the_world.webp" />
-  <link rel="stylesheet" href="/accueil.css?v=44" />
+  <link rel="manifest" href="/accueil.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-accueil-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-accueil-180.png" />
+  <link rel="stylesheet" href="/accueil.css?v=45" />
 </head>
 <body>
   <!-- ÉCRAN DE CONNEXION COMITÉ -->
   <main id="comite-login" class="login-wrap">
     <div class="login-card">
       <div class="login-brand">
-        <img src="/assets/light_the_world.webp" alt="Éclairer le Monde" class="brand-logo" />
+        <img src="/assets/icon-accueil-192.png" alt="Accueil Noël Aboisso" class="brand-logo" />
         <div>
           <span class="kicker">District d'Aboisso · 24 Décembre 2026</span>
           <h1>Comité d'accueil</h1>
@@ -40,6 +46,10 @@
         </button>
       </form>
 
+      <button id="btn-install-login" type="button" class="btn btn-soft btn-md btn-wide install-login-btn hidden">
+        📲 Installer l'appli sur ce téléphone
+      </button>
+
       <a href="/" class="back-link">← Retour au site d'invitation</a>
     </div>
   </main>
@@ -50,7 +60,7 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="tb-brand">
-          <img src="/assets/light_the_world.webp" alt="" class="tb-logo" />
+          <img src="/assets/icon-accueil-192.png" alt="" class="tb-logo" />
           <div>
             <strong>Comité d'accueil</strong>
             <small>Noël à Aboisso · 24/12/2026</small>
@@ -58,6 +68,7 @@
         </div>
         <div class="tb-actions">
           <span id="live-pill" class="live-pill" title="Personnes actuellement en salle">✅ 0 en salle</span>
+          <button id="btn-install-top" type="button" class="icon-btn hidden" title="Installer l'application" aria-label="Installer l'application">📲</button>
           <button id="btn-refresh" type="button" class="icon-btn" title="Actualiser la liste" aria-label="Actualiser">🔄</button>
           <button id="btn-logout" type="button" class="icon-btn" title="Déconnexion" aria-label="Déconnexion">🚪</button>
         </div>
@@ -65,6 +76,21 @@
     </header>
 
     <main class="main-wrap">
+      <!-- Bandeau d'installation sur téléphone (masqué automatiquement une fois installé) -->
+      <section id="install-banner" class="install-banner hidden" aria-label="Installer l'application">
+        <div class="ib-left">
+          <img src="/assets/icon-accueil-192.png" alt="" class="ib-icon" />
+          <div>
+            <strong>Installer « Accueil Noël »</strong>
+            <small id="ib-sub">Accès rapide plein écran sur Android et iPhone</small>
+          </div>
+        </div>
+        <div class="ib-actions">
+          <button id="btn-install-banner" type="button" class="btn btn-teal btn-sm">📲 Installer</button>
+          <button id="btn-dismiss-install" type="button" class="ib-close" aria-label="Masquer">✕</button>
+        </div>
+      </section>
+
       <!-- Compteurs en direct -->
       <section class="stats-card" aria-label="Suivi des arrivées">
         <div class="stats-grid">
@@ -250,6 +276,74 @@
     </div>
   </div>
 
-  <script src="/accueil.js?v=44"></script>
+  <!-- MODAL GUIDE D'INSTALLATION (iPhone Safari & Android) -->
+  <div id="install-guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ig-title">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div class="ig-brand">
+          <img src="/assets/icon-accueil-192.png" alt="" class="ig-icon" />
+          <div>
+            <span class="kicker">Application mobile</span>
+            <h2 id="ig-title">Installer « Accueil Noël »</h2>
+          </div>
+        </div>
+        <button id="btn-close-install-guide" type="button" class="modal-close" aria-label="Fermer">✕</button>
+      </div>
+
+      <p id="ig-intro" class="ig-intro">
+        Ajoutez <strong>Accueil Noël</strong> sur votre écran d'accueil pour l'ouvrir en 1 clic, en plein écran comme une vraie application.
+      </p>
+
+      <!-- Étapes iPhone / iPad (Safari) -->
+      <ol id="ig-steps-ios" class="ig-steps">
+        <li>
+          <span class="ig-num">1</span>
+          <div>
+            <strong>Ouvrez cette page dans Safari</strong> puis appuyez sur le bouton <strong>Partager</strong> <span class="ig-badge">⬆️</span> en bas de l'écran.
+          </div>
+        </li>
+        <li>
+          <span class="ig-num">2</span>
+          <div>
+            Faites défiler le menu vers le bas et appuyez sur <strong>« Sur l'écran d'accueil »</strong> <span class="ig-badge">＋</span>.
+          </div>
+        </li>
+        <li>
+          <span class="ig-num">3</span>
+          <div>
+            Appuyez sur <strong>« Ajouter »</strong> en haut à droite : l'icône <strong>Accueil Noël</strong> apparaît sur votre iPhone !
+          </div>
+        </li>
+      </ol>
+
+      <!-- Étapes Android (si le bouton auto n'est pas apparu) -->
+      <ol id="ig-steps-android" class="ig-steps hidden">
+        <li>
+          <span class="ig-num">1</span>
+          <div>
+            Appuyez sur le menu <strong>⋮</strong> en haut à droite de <strong>Chrome</strong> (ou Samsung Internet).
+          </div>
+        </li>
+        <li>
+          <span class="ig-num">2</span>
+          <div>
+            Appuyez sur <strong>« Installer l'application »</strong> ou <strong>« Ajouter à l'écran d'accueil »</strong>.
+          </div>
+        </li>
+        <li>
+          <span class="ig-num">3</span>
+          <div>
+            Confirmez en appuyant sur <strong>« Installer »</strong> : l'icône <strong>Accueil Noël</strong> apparaît sur votre écran d'accueil !
+          </div>
+        </li>
+      </ol>
+
+      <button id="btn-ok-install-guide" type="button" class="btn btn-primary btn-md btn-wide">
+        Compris ✓
+      </button>
+    </div>
+  </div>
+
+  <script src="/accueil.js?v=45"></script>
 </body>
 </html>

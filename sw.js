@@ -2,7 +2,7 @@
    Service Worker (PWA & Billet Hors-Ligne)
    Éclairer le Monde — Noël à Aboisso (24 Décembre 2026)
    ========================================================= */
-const CACHE_NAME = "noel-aboisso-v44";
+const CACHE_NAME = "noel-aboisso-v45";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -11,9 +11,12 @@ const CORE_ASSETS = [
   "/assets/shared.js?v=43",
   "/assets/qrcode-generator.js",
   "/assets/light_the_world.webp",
+  "/assets/icon-noel-192.png",
+  "/assets/icon-accueil-192.png",
   "/assets/pattern-light.svg",
   "/assets/pattern-white.svg",
   "/manifest.json",
+  "/accueil.webmanifest",
 ];
 
 self.addEventListener("install", (event) => {
@@ -38,7 +41,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  /* Ne pas mettre en cache les vidéos MP4 lourdes, les MP3, les routes admin, comité ou push */
+  /* Ne jamais mettre en cache les vidéos MP4 lourdes, les MP3, ni les API temps réel / admin / comité / push */
   if (
     url.pathname.endsWith(".mp4") ||
     url.pathname.endsWith(".mp3") ||
@@ -46,10 +49,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/api/comite") ||
     url.pathname.startsWith("/api/push") ||
     url.pathname.startsWith("/api/cron") ||
-    url.pathname === "/admin.html" ||
-    url.pathname === "/accueil.html" ||
-    url.pathname === "/accueil" ||
-    url.pathname === "/comite"
+    url.pathname === "/admin.html"
   ) {
     return;
   }

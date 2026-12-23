@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "Éclairer le Monde · Noël à Aboisso — 24 Décembre 2026",
   "short_name": "Noël Aboisso",
   "description": "Invitation locale et billet nominatif — Grand Noël des Enfants & Familles, Jeudi 24 décembre 2026 à Aboisso.",
@@ -10,16 +11,22 @@
   "theme_color": "#D70B33",
   "icons": [
     {
-      "src": "assets/light_the_world.webp",
+      "src": "assets/icon-noel-192.png",
       "sizes": "192x192",
-      "type": "image/webp",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
-      "src": "assets/light_the_world.webp",
+      "src": "assets/icon-noel-512.png",
       "sizes": "512x512",
-      "type": "image/webp",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icon-noel-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

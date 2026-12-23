@@ -738,6 +738,119 @@
     }
   });
 
+  /* --- Installation PWA (Android 1-clic & guide iPhone Safari) --- */
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  const DISMISS_KEY = "elw_accueil_install_dismissed_v1";
+  const isStandalone = () =>
+    window.matchMedia?.("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  let deferredInstallPrompt = null;
+
+  const btnInstallLogin = $("#btn-install-login");
+  const btnInstallTop = $("#btn-install-top");
+  const installBanner = $("#install-banner");
+  const btnInstallBanner = $("#btn-install-banner");
+  const btnDismissInstall = $("#btn-dismiss-install");
+  const igModal = $("#install-guide-modal");
+  const igStepsIos = $("#ig-steps-ios");
+  const igStepsAndroid = $("#ig-steps-android");
+  const ibSub = $("#ib-sub");
+
+  function refreshInstallUI() {
+    if (isStandalone()) {
+      btnInstallLogin?.classList.add("hidden");
+      btnInstallTop?.classList.add("hidden");
+      installBanner?.classList.add("hidden");
+      return;
+    }
+
+    const canShow = !!deferredInstallPrompt || isIOS || /Android/i.test(navigator.userAgent);
+    if (!canShow) return;
+
+    if (ibSub) {
+      ibSub.textContent = isIOS
+        ? "Ajoutez l'icône sur votre écran d'accueil iPhone (Safari)"
+        : "Installez l'application en 1 clic pour un accès plein écran";
+    }
+    btnInstallLogin?.classList.remove("hidden");
+    btnInstallTop?.classList.remove("hidden");
+    if (!sessionStorage.getItem(DISMISS_KEY)) {
+      installBanner?.classList.remove("hidden");
+    }
+  }
+
+  function openInstallGuide() {
+    if (igStepsIos) igStepsIos.classList.toggle("hidden", !isIOS);
+    if (igStepsAndroid) igStepsAndroid.classList.toggle("hidden", isIOS);
+    igModal?.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeInstallGuide() {
+    igModal?.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  async function triggerInstall() {
+    if (deferredInstallPrompt) {
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        if (choice && choice.outcome === "accepted") {
+          installBanner?.classList.add("hidden");
+          btnInstallLogin?.classList.add("hidden");
+          btnInstallTop?.classList.add("hidden");
+        }
+      } catch {
+        openInstallGuide();
+      }
+      return;
+    }
+    openInstallGuide();
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    refreshInstallUI();
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    installBanner?.classList.add("hidden");
+    btnInstallLogin?.classList.add("hidden");
+    btnInstallTop?.classList.add("hidden");
+    playFeedback("ok");
+    showBanner("ok", "📲 Application installée !", "L'icône « Accueil Noël » est maintenant disponible sur votre écran d'accueil.");
+  });
+
+  btnInstallLogin?.addEventListener("click", triggerInstall);
+  btnInstallTop?.addEventListener("click", triggerInstall);
+  btnInstallBanner?.addEventListener("click", triggerInstall);
+  btnDismissInstall?.addEventListener("click", () => {
+    sessionStorage.setItem(DISMISS_KEY, "1");
+    installBanner?.classList.add("hidden");
+  });
+  $("#btn-close-install-guide")?.addEventListener("click", closeInstallGuide);
+  $("#btn-ok-install-guide")?.addEventListener("click", closeInstallGuide);
+  igModal?.addEventListener("click", (e) => {
+    if (e.target === igModal) closeInstallGuide();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && igModal && !igModal.classList.contains("hidden")) {
+      closeInstallGuide();
+    }
+  });
+
+  refreshInstallUI();
+
   /* Démarrage */
   if (TOKEN) showApp();
   else showLogin();

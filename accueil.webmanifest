@@ -1,0 +1,33 @@
+{
+  "id": "/accueil",
+  "name": "Comité d'accueil · Noël à Aboisso 2026",
+  "short_name": "Accueil Noël",
+  "description": "Application du comité d'accueil — Scan QR, validation des billets et inscription sur place (24 décembre 2026 · Aboisso).",
+  "lang": "fr",
+  "start_url": "/accueil",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#003059",
+  "theme_color": "#003059",
+  "icons": [
+    {
+      "src": "/assets/icon-accueil-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icon-accueil-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icon-accueil-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
