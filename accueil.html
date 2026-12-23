@@ -7,7 +7,7 @@
   <meta name="robots" content="noindex, nofollow" />
   <title>Comité d'accueil · Validation des billets — Noël à Aboisso 2026</title>
   <link rel="icon" href="/assets/light_the_world.webp" />
-  <link rel="stylesheet" href="/accueil.css?v=43" />
+  <link rel="stylesheet" href="/accueil.css?v=44" />
 </head>
 <body>
   <!-- ÉCRAN DE CONNEXION COMITÉ -->
@@ -22,7 +22,7 @@
       </div>
 
       <p class="login-desc">
-        Espace réservé aux membres du comité pour <strong>scanner et valider les billets d'entrée</strong> à la Salle des fêtes de la mairie d'Aboisso.
+        Espace réservé aux membres du comité pour <strong>scanner et valider les billets d'entrée</strong> et <strong>inscrire sur place</strong> les participants non encore enregistrés.
       </p>
 
       <form id="login-form" class="login-form" autocomplete="off">
@@ -88,11 +88,14 @@
         </div>
       </section>
 
-      <!-- Zone principale : Scanner QR + Recherche / Saisie N° -->
+      <!-- Zone principale : Scanner QR + Inscription sur place + Recherche / Saisie N° -->
       <section class="scanner-card" aria-label="Validation de billet">
         <div class="scan-cta-row">
-          <button id="btn-scan-qr" type="button" class="btn btn-crimson btn-lg btn-wide">
+          <button id="btn-scan-qr" type="button" class="btn btn-crimson btn-lg">
             📷 Scanner un QR Code
+          </button>
+          <button id="btn-open-walkin" type="button" class="btn btn-teal btn-lg">
+            ➕ Inscrire sur place
           </button>
         </div>
 
@@ -155,12 +158,98 @@
 
         <div id="ticket-list" class="ticket-list"></div>
         <div id="empty-state" class="empty-state hidden">
-          Aucun billet ne correspond à ce filtre.
+          <p id="empty-text">Aucun billet ne correspond à ce filtre.</p>
+          <button id="btn-empty-walkin" type="button" class="btn btn-teal btn-md hidden">
+            ➕ Inscrire ce participant sur place
+          </button>
         </div>
       </section>
     </main>
   </div>
 
-  <script src="/accueil.js?v=43"></script>
+  <!-- MODAL INSCRIPTION RAPIDE SUR PLACE -->
+  <div id="walkin-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="wk-title">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <span class="kicker">Enregistrement à l'entrée</span>
+          <h2 id="wk-title">Inscription sur place</h2>
+        </div>
+        <button id="btn-close-walkin" type="button" class="modal-close" aria-label="Fermer">✕</button>
+      </div>
+
+      <form id="walkin-form" class="wk-form" autocomplete="off">
+        <div class="wk-field">
+          <label for="wk-nom">Nom et Prénom(s) <span class="req">*</span></label>
+          <input id="wk-nom" type="text" maxlength="80" placeholder="Ex. Kouamé Jean-Luc" required />
+        </div>
+
+        <div class="wk-field">
+          <label for="wk-tel">Téléphone <span class="req">*</span></label>
+          <input id="wk-tel" type="tel" inputmode="tel" maxlength="30" placeholder="Ex. 07 00 00 00 00" required />
+        </div>
+
+        <div id="wk-dup-warn" class="wk-dup-warn hidden" role="status"></div>
+
+        <div class="wk-field">
+          <label for="wk-domicile">Domicile (Quartier / Localité) <span class="req">*</span></label>
+          <input id="wk-domicile" type="text" maxlength="80" placeholder="Ex. Sokoura, TP, Rive gauche, Maféré…" required />
+        </div>
+
+        <div class="wk-field">
+          <label for="wk-invitant">Personne qui l'a invité(e)</label>
+          <input id="wk-invitant" type="text" maxlength="80" list="wk-invitant-list" placeholder="Ex. Nom du membre ou ami qui l'a invité" />
+          <datalist id="wk-invitant-list"></datalist>
+        </div>
+
+        <div class="wk-row">
+          <div class="wk-field wk-grow">
+            <label>Statut</label>
+            <div class="wk-pills" role="radiogroup" aria-label="Statut du participant">
+              <button type="button" class="wk-pill active" data-wk-statut="ami">🤝 Ami / Visiteur</button>
+              <button type="button" class="wk-pill" data-wk-statut="membre">⛪ Membre</button>
+            </div>
+          </div>
+
+          <div class="wk-field wk-qty">
+            <label for="wk-people">Personnes</label>
+            <div class="stepper">
+              <button type="button" id="wk-dec" class="step-btn" aria-label="Moins">−</button>
+              <input id="wk-people" type="number" min="1" max="20" value="1" readonly />
+              <button type="button" id="wk-inc" class="step-btn" aria-label="Plus">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="wk-branch-wrap" class="wk-field hidden">
+          <label for="wk-branche">Branche du membre</label>
+          <select id="wk-branche">
+            <option value="">Sélectionner une branche…</option>
+            <option value="Branche d'Aboisso 1">Branche d'Aboisso 1</option>
+            <option value="Branche d'Aboisso 2">Branche d'Aboisso 2</option>
+            <option value="Branche d'Ayamé">Branche d'Ayamé</option>
+            <option value="Branche de Maféré">Branche de Maféré</option>
+            <option value="Branche de Rive gauche">Branche de Rive gauche</option>
+          </select>
+        </div>
+
+        <label class="wk-check">
+          <input id="wk-checkin-now" type="checkbox" checked />
+          <span>✅ Valider son entrée en salle immédiatement</span>
+        </label>
+
+        <p id="wk-err" class="err-msg hidden" role="alert"></p>
+
+        <div class="wk-actions">
+          <button id="wk-cancel" type="button" class="btn btn-soft btn-md">Annuler</button>
+          <button id="wk-submit" type="submit" class="btn btn-green btn-lg wk-submit-btn">
+            ✅ Enregistrer et valider l'entrée
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/accueil.js?v=44"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
    Service Worker (PWA & Billet Hors-Ligne)
    Éclairer le Monde — Noël à Aboisso (24 Décembre 2026)
    ========================================================= */
-const CACHE_NAME = "noel-aboisso-v43";
+const CACHE_NAME = "noel-aboisso-v44";
 const CORE_ASSETS = [
   "/",
   "/index.html",

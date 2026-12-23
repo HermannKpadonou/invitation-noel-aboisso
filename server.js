@@ -165,7 +165,7 @@ async function initDB() {
 
   /* Colonnes RSVP ajoutées avec le formulaire enrichi (statut, branche,
      localite, invités, enfants, transport, découverte, code billet + pointage Jour J) */
-  for (const col of ["statut", "branche", "localite", "ami_nom", "ami_tel", "inactif_nom", "inactif_tel", "ticket_code"]) {
+  for (const col of ["statut", "branche", "localite", "ami_nom", "ami_tel", "inactif_nom", "inactif_tel", "ticket_code", "invited_by"]) {
     await db.query(`ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS ${col} TEXT DEFAULT ''`);
   }
   await db.query(`ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS children INT DEFAULT 0`);
@@ -467,15 +467,18 @@ async function generateUniqueTicketNum(nom, tel) {
 }
 
 async function addRsvp(d) {
+  const checkedIn = !!d.checked_in;
+  const checkedInAt = checkedIn ? (d.checked_in_at || new Date().toISOString()) : null;
   if (db) {
     const r = await db.query(
-      `INSERT INTO rsvps (num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-       RETURNING id, num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, checked_in, checked_in_at, at`,
+      `INSERT INTO rsvps (num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       RETURNING id, num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at, at`,
       [
         String(d.num), d.nom, d.presence, d.tel, d.people, d.children || 0, !!d.need_transport, !!d.want_more,
         d.note, d.statut || "membre", d.branche || "", d.localite || "",
         d.ami_nom || "", d.ami_tel || "", d.inactif_nom || "", d.inactif_tel || "", d.ticket_code || "",
+        d.invited_by || "", checkedIn, checkedInAt,
       ]
     );
     return r.rows[0];
@@ -489,8 +492,9 @@ async function addRsvp(d) {
     need_transport: !!d.need_transport,
     want_more: !!d.want_more,
     ticket_code: d.ticket_code || "",
-    checked_in: false,
-    checked_in_at: null,
+    invited_by: d.invited_by || "",
+    checked_in: checkedIn,
+    checked_in_at: checkedInAt,
     at: new Date().toISOString(),
   };
   all.push(entry);
@@ -500,7 +504,7 @@ async function addRsvp(d) {
 
 async function listRsvps() {
   if (db) return (await db.query(
-    `SELECT id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, COALESCE(need_transport, FALSE) AS need_transport, COALESCE(want_more, FALSE) AS want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, checked_in, checked_in_at, at FROM rsvps ORDER BY id ASC`
+    `SELECT id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, COALESCE(need_transport, FALSE) AS need_transport, COALESCE(want_more, FALSE) AS want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at FROM rsvps ORDER BY id ASC`
   )).rows;
   return readJSON("rsvps.json", []);
 }
@@ -509,7 +513,7 @@ async function findRsvpByIdOrNum({ id, num }) {
   const cleanNum = String(num || "").trim().toUpperCase();
   const digitsOnly = /^\d+$/.test(cleanNum) ? String(parseInt(cleanNum, 10)).padStart(3, "0") : "";
   if (db) {
-    const cols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`;
+    const cols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at`;
     if (id) {
       const r = await db.query(`SELECT ${cols} FROM rsvps WHERE id = $1 LIMIT 1`, [parseInt(id, 10)]);
       return r.rows[0] || null;
@@ -538,10 +542,11 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
   const digitsOnly = /^\d+$/.test(cleanNum) ? String(parseInt(cleanNum, 10)).padStart(3, "0") : "";
 
   if (db) {
+    const retCols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at`;
     if (id) {
       const r = await db.query(
         `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
-         RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
+         RETURNING ${retCols}`,
         [flag, ts, parseInt(id, 10)]
       );
       return r.rows[0] || null;
@@ -550,7 +555,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
     /* 1) Correspondance exacte sur le numéro complet (ex. HERMANN-2955-001) */
     let r = await db.query(
       `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE UPPER(num) = $3
-       RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
+       RETURNING ${retCols}`,
       [flag, ts, cleanNum]
     );
     if (r.rows[0]) return r.rows[0];
@@ -564,7 +569,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
       if (match.rows[0]) {
         r = await db.query(
           `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
-           RETURNING id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, checked_in, checked_in_at, at`,
+           RETURNING ${retCols}`,
           [flag, ts, match.rows[0].id]
         );
         return r.rows[0] || null;
@@ -1520,6 +1525,7 @@ async function handleAPI(req, res, url) {
           statut: r.statut || "membre",
           branche: r.branche || "",
           localite: r.localite || "",
+          invited_by: r.invited_by || "",
           people: r.people || 1,
           children: r.children || 0,
           note: r.note || "",
@@ -1567,6 +1573,74 @@ async function handleAPI(req, res, url) {
         alreadyCheckedIn: false,
         entry: updated,
       });
+    }
+
+    /* Inscription directe sur place par le comité d'accueil (participants non encore enregistrés) */
+    if (pathname === "/api/comite/register" && req.method === "POST") {
+      if (!checkRateLimit(req, "comite-register", 60, 60_000)) {
+        return send(req, res, 429, { ok: false, error: "Trop d'inscriptions rapides. Patientez quelques secondes." });
+      }
+      const body = await readBody(req);
+      const nom = clean(body.nom, 80);
+      const tel = clean(body.tel, 30);
+      const domicile = clean(body.domicile || body.localite, 80);
+      const invitedBy = clean(body.invited_by, 80);
+      const statut = body.statut === "membre" ? "membre" : "ami";
+      const branche = statut === "membre" ? clean(body.branche, 60) : "";
+      const people = Math.min(Math.max(parseInt(body.people, 10) || 1, 1), 20);
+      const checkInNow = body.check_in_now !== false;
+
+      if (nom.length < 2) {
+        return send(req, res, 400, { ok: false, error: "Veuillez saisir le nom et prénom du participant." });
+      }
+      if (tel.replace(/\D/g, "").length < 8) {
+        return send(req, res, 400, { ok: false, error: "Veuillez saisir un numéro de téléphone valide (au moins 8 chiffres)." });
+      }
+      if (domicile.length < 2) {
+        return send(req, res, 400, { ok: false, error: "Veuillez indiquer le domicile / quartier du participant." });
+      }
+
+      const num = await generateUniqueTicketNum(nom, tel);
+      const ticket_code = crypto.randomBytes(4).toString("hex");
+      const noteText = clean(
+        invitedBy
+          ? `Inscrit sur place (accueil) — Invité par : ${invitedBy}`
+          : "Inscrit sur place (accueil)",
+        150
+      );
+
+      const entry = await addRsvp({
+        num,
+        ticket_code,
+        nom,
+        presence: "present",
+        statut,
+        tel,
+        people,
+        children: 0,
+        need_transport: false,
+        want_more: false,
+        branche,
+        localite: domicile,
+        invited_by: invitedBy,
+        ami_nom: "",
+        ami_tel: "",
+        inactif_nom: "",
+        inactif_tel: "",
+        note: noteText,
+        checked_in: checkInNow,
+        checked_in_at: checkInNow ? new Date().toISOString() : null,
+      });
+
+      if (CONFIG.googleWebhookUrl && typeof fetch === "function") {
+        fetch(CONFIG.googleWebhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "rsvp_walkin", entry }),
+        }).catch(() => {});
+      }
+
+      return send(req, res, 200, { ok: true, entry });
     }
 
     return send(req, res, 404, { ok: false, error: "Route comité inconnue" });
@@ -1691,7 +1765,7 @@ async function handleAPI(req, res, url) {
       const lines = [
         [
           "N° billet", "Nom", "Statut", "Présence", "Pointage Jour J", "Personnes", "Dont enfants",
-          "Besoin transport", "Découverte / Livre de Mormon", "Téléphone", "Branche", "Localité",
+          "Besoin transport", "Découverte / Livre de Mormon", "Téléphone", "Branche", "Localité", "Invité par (accueil)",
           "Personnes invitées (toutes)", "Ami invité (1er)", "Contact ami", "Membre moins actif invité (1er)", "Contact membre", "Note", "Date",
         ].join(";"),
         ...rsvps.map((r) => {
@@ -1715,6 +1789,7 @@ async function handleAPI(req, res, url) {
             escCSV(r.tel),
             escCSV(r.branche || ""),
             escCSV(r.localite || ""),
+            escCSV(r.invited_by || ""),
             escCSV(allInvText),
             escCSV(r.ami_nom || ""),
             escCSV(r.ami_tel || ""),

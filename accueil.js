@@ -172,6 +172,14 @@
   $("#btn-refresh")?.addEventListener("click", () => loadList());
 
   /* --- Chargement de la liste des billets --- */
+  function refreshInvitantDatalist() {
+    const dl = $("#wk-invitant-list");
+    if (!dl) return;
+    const names = Array.from(new Set(TICKETS.map((t) => (t.nom || "").trim()).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b, "fr"));
+    dl.innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join("");
+  }
+
   async function loadList(silent = false) {
     const btn = $("#btn-refresh");
     if (btn && !silent) btn.textContent = "⏳";
@@ -180,6 +188,7 @@
       if (status === 200 && data.ok) {
         TICKETS = data.tickets || [];
         STATS = data.stats || STATS;
+        refreshInvitantDatalist();
         renderStats();
         renderList();
         const nowStr = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
@@ -215,7 +224,8 @@
     const empty = $("#empty-state");
     if (!container) return;
 
-    const q = normSearch($("#q-input")?.value || "").trim();
+    const rawQ = ($("#q-input")?.value || "").trim();
+    const q = normSearch(rawQ);
     const branch = $("#branch-filter")?.value || "";
 
     let list = TICKETS.filter((t) => {
@@ -225,7 +235,7 @@
       if (branch && branch !== "__ami__" && t.branche !== branch) return false;
       if (q) {
         const invText = (t.invites || []).map((i) => `${i.nom} ${i.tel}`).join(" ");
-        const hay = normSearch(`${t.num} ${t.nom} ${t.tel} ${t.branche} ${t.localite} ${invText}`);
+        const hay = normSearch(`${t.num} ${t.nom} ${t.tel} ${t.branche} ${t.localite} ${t.invited_by || ""} ${invText}`);
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -239,6 +249,18 @@
 
     container.innerHTML = "";
     if (!list.length) {
+      const emptyText = $("#empty-text");
+      const emptyBtn = $("#btn-empty-walkin");
+      if (rawQ) {
+        if (emptyText) emptyText.textContent = `Aucun billet trouvé pour « ${rawQ} ».`;
+        if (emptyBtn) {
+          emptyBtn.textContent = `➕ Inscrire « ${rawQ} » sur place`;
+          emptyBtn.classList.remove("hidden");
+        }
+      } else {
+        if (emptyText) emptyText.textContent = "Aucun billet ne correspond à ce filtre.";
+        emptyBtn?.classList.add("hidden");
+      }
       empty?.classList.remove("hidden");
       return;
     }
@@ -251,6 +273,9 @@
 
       const branchLabel = t.statut === "ami" ? "🤝 Ami / Visiteur" : (t.branche || "Membre");
       const childTxt = t.children > 0 ? ` · dont ${t.children} enf.` : "";
+      const invitedByHtml = t.invited_by
+        ? `<div class="tc-invitedby"><strong>👤 Invité(e) par :</strong> ${esc(t.invited_by)}</div>`
+        : "";
       const invHtml = (t.invites || []).length
         ? `<div class="tc-invites"><strong>🤝 Invité(s) :</strong> ${t.invites.map((i) => `${esc(i.nom)}${i.tel ? ` (${esc(i.tel)})` : ""}`).join(" · ")}</div>`
         : "";
@@ -274,6 +299,7 @@
           ${t.tel ? `<span>📞 ${esc(t.tel)}</span>` : ""}
           ${t.localite ? `<span>📍 ${esc(t.localite)}</span>` : ""}
         </div>
+        ${invitedByHtml}
         ${invHtml}
         ${noteHtml}
         <div class="tc-actions">${actionHtml}</div>
@@ -491,6 +517,226 @@
     else startQrScanner();
   });
   $("#btn-stop-qr")?.addEventListener("click", stopQrScanner);
+
+  /* --- Inscription rapide sur place (participants non encore enregistrés) --- */
+  const wkModal = $("#walkin-modal");
+  const wkForm = $("#walkin-form");
+  const wkNom = $("#wk-nom");
+  const wkTel = $("#wk-tel");
+  const wkDomicile = $("#wk-domicile");
+  const wkInvitant = $("#wk-invitant");
+  const wkPeople = $("#wk-people");
+  const wkBranche = $("#wk-branche");
+  const wkBranchWrap = $("#wk-branch-wrap");
+  const wkCheckinNow = $("#wk-checkin-now");
+  const wkErr = $("#wk-err");
+  const wkDupWarn = $("#wk-dup-warn");
+  const wkSubmit = $("#wk-submit");
+  let wkStatut = "ami";
+
+  function updateWalkinSubmitLabel() {
+    if (!wkSubmit) return;
+    wkSubmit.textContent = wkCheckinNow?.checked
+      ? "✅ Enregistrer et valider l'entrée"
+      : "💾 Enregistrer le participant";
+  }
+
+  function setWalkinStatut(val) {
+    wkStatut = val === "membre" ? "membre" : "ami";
+    document.querySelectorAll("[data-wk-statut]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.wkStatut === wkStatut);
+    });
+    wkBranchWrap?.classList.toggle("hidden", wkStatut !== "membre");
+  }
+
+  function checkWalkinDuplicateHint() {
+    if (!wkDupWarn) return;
+    const rawNom = normSearch(wkNom?.value || "").trim();
+    const digits = (wkTel?.value || "").replace(/\D/g, "");
+    const tail = digits.length >= 8 ? digits.slice(-8) : "";
+
+    let match = null;
+    if (tail) {
+      match = TICKETS.find((t) => {
+        const tDigits = (t.tel || "").replace(/\D/g, "");
+        return tDigits.length >= 8 && tDigits.slice(-8) === tail;
+      });
+    }
+    if (!match && rawNom.length >= 4) {
+      match = TICKETS.find((t) => normSearch(t.nom) === rawNom);
+    }
+
+    if (!match) {
+      wkDupWarn.classList.add("hidden");
+      wkDupWarn.innerHTML = "";
+      return;
+    }
+
+    const statusTxt = match.checked_in ? "déjà en salle" : "en attente d'entrée";
+    wkDupWarn.innerHTML = `
+      <span>⚠️ Un billet existe déjà pour <strong>${esc(match.nom)}</strong> (N° ${esc(match.num)} · ${statusTxt}).</span>
+      <button type="button" data-jump-num="${esc(match.num)}">🔎 Voir le billet existant</button>
+    `;
+    wkDupWarn.classList.remove("hidden");
+  }
+
+  function openWalkinModal(prefill = "") {
+    stopQrScanner();
+    wkForm?.reset();
+    if (wkPeople) wkPeople.value = "1";
+    if (wkCheckinNow) wkCheckinNow.checked = true;
+    setWalkinStatut("ami");
+    updateWalkinSubmitLabel();
+    if (wkErr) { wkErr.textContent = ""; wkErr.classList.add("hidden"); }
+    if (wkDupWarn) { wkDupWarn.innerHTML = ""; wkDupWarn.classList.add("hidden"); }
+
+    const cleaned = String(prefill || "").trim();
+    if (cleaned) {
+      const onlyDigits = cleaned.replace(/[\s+().-]/g, "");
+      if (/^\d{6,}$/.test(onlyDigits)) {
+        if (wkTel) wkTel.value = cleaned;
+      } else if (wkNom) {
+        wkNom.value = cleaned;
+      }
+    }
+
+    wkModal?.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    setTimeout(() => {
+      if (wkNom && !wkNom.value) wkNom.focus();
+      else if (wkTel && !wkTel.value) wkTel.focus();
+      else wkDomicile?.focus();
+    }, 60);
+    checkWalkinDuplicateHint();
+  }
+
+  function closeWalkinModal() {
+    wkModal?.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  $("#btn-open-walkin")?.addEventListener("click", () => openWalkinModal());
+  $("#btn-empty-walkin")?.addEventListener("click", () => openWalkinModal(qInput?.value || ""));
+  $("#btn-close-walkin")?.addEventListener("click", closeWalkinModal);
+  $("#wk-cancel")?.addEventListener("click", closeWalkinModal);
+  wkModal?.addEventListener("click", (e) => {
+    if (e.target === wkModal) closeWalkinModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && wkModal && !wkModal.classList.contains("hidden")) {
+      closeWalkinModal();
+    }
+  });
+
+  document.querySelectorAll("[data-wk-statut]").forEach((btn) => {
+    btn.addEventListener("click", () => setWalkinStatut(btn.dataset.wkStatut));
+  });
+
+  $("#wk-dec")?.addEventListener("click", () => {
+    if (!wkPeople) return;
+    const v = Math.max(1, (parseInt(wkPeople.value, 10) || 1) - 1);
+    wkPeople.value = String(v);
+  });
+  $("#wk-inc")?.addEventListener("click", () => {
+    if (!wkPeople) return;
+    const v = Math.min(20, (parseInt(wkPeople.value, 10) || 1) + 1);
+    wkPeople.value = String(v);
+  });
+
+  wkCheckinNow?.addEventListener("change", updateWalkinSubmitLabel);
+  wkNom?.addEventListener("input", checkWalkinDuplicateHint);
+  wkTel?.addEventListener("input", checkWalkinDuplicateHint);
+
+  wkDupWarn?.addEventListener("click", (e) => {
+    const jump = e.target.closest("[data-jump-num]");
+    if (!jump) return;
+    const num = jump.dataset.jumpNum || "";
+    closeWalkinModal();
+    activeTab = "all";
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === "all"));
+    if (qInput) {
+      qInput.value = num;
+      clearBtn?.classList.remove("hidden");
+    }
+    renderList();
+  });
+
+  wkForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nom = (wkNom?.value || "").trim();
+    const tel = (wkTel?.value || "").trim();
+    const domicile = (wkDomicile?.value || "").trim();
+    const invited_by = (wkInvitant?.value || "").trim();
+    const people = Math.min(Math.max(parseInt(wkPeople?.value, 10) || 1, 1), 20);
+    const branche = wkStatut === "membre" ? (wkBranche?.value || "") : "";
+    const check_in_now = !!wkCheckinNow?.checked;
+
+    const showWkErr = (msg) => {
+      if (!wkErr) return;
+      wkErr.textContent = msg;
+      wkErr.classList.remove("hidden");
+    };
+    if (wkErr) wkErr.classList.add("hidden");
+
+    if (nom.length < 2) return showWkErr("Veuillez saisir le nom et prénom du participant.");
+    if (tel.replace(/\D/g, "").length < 8) return showWkErr("Veuillez saisir un numéro de téléphone valide (au moins 8 chiffres).");
+    if (domicile.length < 2) return showWkErr("Veuillez indiquer le domicile / quartier du participant.");
+
+    if (wkSubmit) {
+      wkSubmit.disabled = true;
+      wkSubmit.textContent = "⏳ Enregistrement…";
+    }
+
+    try {
+      const { status, data } = await api("/api/comite/register", {
+        method: "POST",
+        body: JSON.stringify({
+          nom,
+          tel,
+          domicile,
+          invited_by,
+          statut: wkStatut,
+          branche,
+          people,
+          check_in_now,
+        }),
+      });
+
+      if (status !== 200 || !data.ok || !data.entry) {
+        playFeedback("err");
+        showWkErr(data.error || "Impossible d'enregistrer le participant. Réessayez.");
+        return;
+      }
+
+      const ent = data.entry;
+      closeWalkinModal();
+      if (qInput && qInput.value.trim()) {
+        qInput.value = "";
+        clearBtn?.classList.add("hidden");
+      }
+
+      playFeedback("ok");
+      const invTxt = ent.invited_by ? ` · Invité par : ${ent.invited_by}` : "";
+      const locTxt = ent.localite ? ` · Domicile : ${ent.localite}` : "";
+      showBanner(
+        "ok",
+        check_in_now
+          ? `✅ INSCRIT ET VALIDÉ EN SALLE — ${ent.nom}`
+          : `✅ PARTICIPANT INSCRIT — ${ent.nom}`,
+        `Billet N° ${ent.num} · ${ent.people || 1} personne(s)${locTxt}${invTxt}`
+      );
+
+      await loadList(true);
+    } catch {
+      playFeedback("err");
+      showWkErr("Erreur réseau. Vérifiez la connexion Internet puis réessayez.");
+    } finally {
+      if (wkSubmit) {
+        wkSubmit.disabled = false;
+        updateWalkinSubmitLabel();
+      }
+    }
+  });
 
   /* Démarrage */
   if (TOKEN) showApp();

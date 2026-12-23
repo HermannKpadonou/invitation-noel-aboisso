@@ -59,6 +59,8 @@ html, body {
 .btn-crimson:hover { background: #b10829; }
 .btn-green { background: var(--green); color: #fff; box-shadow: 0 5px 14px rgba(14, 138, 78, 0.22); }
 .btn-green:hover { background: #0b7341; }
+.btn-teal { background: var(--teal); color: #fff; box-shadow: 0 6px 16px rgba(1, 102, 136, 0.24); }
+.btn-teal:hover { background: #015470; }
 .btn-soft { background: #eef4f8; color: var(--navy); border: 1px solid var(--border); }
 .btn-soft:hover { background: #e2edf4; }
 
@@ -517,15 +519,248 @@ html, body {
 
 .empty-state {
   text-align: center;
-  padding: 2.2rem 1rem;
+  padding: 2rem 1rem;
   background: var(--card);
   border: 1px dashed var(--border);
   border-radius: var(--radius);
   color: var(--muted);
   font-size: 0.92rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.85rem;
+}
+.empty-state p { margin: 0; }
+
+/* --- Boutons d'action principaux (Scan QR + Inscription sur place) --- */
+.scan-cta-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
 }
 
+.tc-invitedby {
+  background: #fff8ea;
+  border-left: 3px solid #d97706;
+  padding: 0.45rem 0.7rem;
+  border-radius: 8px;
+  font-size: 0.83rem;
+  color: #7c3a04;
+}
+.tc-invitedby strong { color: #5c2a02; }
+
+/* --- Modal Inscription sur place (mobile-first bottom-sheet) --- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(6, 24, 44, 0.58);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+.modal-sheet {
+  width: 100%;
+  max-width: 490px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--card);
+  border-radius: 22px;
+  padding: 1.35rem 1.3rem 1.4rem;
+  box-shadow: 0 24px 60px rgba(0, 24, 48, 0.34);
+  animation: popIn 0.18s ease;
+}
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #e6eef4;
+}
+.modal-head h2 {
+  margin: 0.15rem 0 0;
+  font-size: 1.3rem;
+  color: var(--navy);
+  font-family: Georgia, serif;
+}
+.modal-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: #f3f7fa;
+  color: var(--navy);
+  font-weight: 800;
+  font-size: 0.95rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.modal-close:hover { background: #e3edf4; }
+
+.wk-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.wk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+.wk-field label {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--navy);
+}
+.wk-field .req { color: var(--crimson); }
+.wk-field input[type="text"],
+.wk-field input[type="tel"],
+.wk-field select {
+  width: 100%;
+  padding: 0.76rem 0.9rem;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  font-size: 0.96rem;
+  font-family: inherit;
+  color: var(--text);
+  background: #fbfdfe;
+  outline: none;
+}
+.wk-field input:focus,
+.wk-field select:focus {
+  border-color: var(--teal);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(1, 102, 136, 0.14);
+}
+
+.wk-row {
+  display: flex;
+  gap: 0.7rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.wk-grow { flex: 1 1 210px; }
+.wk-qty { flex: 0 0 auto; }
+
+.wk-pills {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+.wk-pill {
+  padding: 0.62rem 0.55rem;
+  border-radius: 11px;
+  border: 1.5px solid var(--border);
+  background: #f8fbfd;
+  color: var(--muted);
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+.wk-pill.active {
+  background: var(--navy);
+  color: #fff;
+  border-color: var(--navy);
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1.5px solid var(--border);
+  border-radius: 11px;
+  overflow: hidden;
+  background: #fff;
+}
+.step-btn {
+  width: 36px;
+  height: 38px;
+  border: none;
+  background: #eef4f8;
+  color: var(--navy);
+  font-size: 1.15rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.step-btn:active { background: #dde8f0; }
+.stepper input {
+  width: 38px;
+  height: 38px;
+  border: none;
+  text-align: center;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--navy);
+  background: #fff;
+  outline: none;
+}
+
+.wk-check {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.72rem 0.85rem;
+  border-radius: 12px;
+  background: var(--green-soft);
+  border: 1px solid #b5e7cc;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #0b5a34;
+  cursor: pointer;
+}
+.wk-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+
+.wk-dup-warn {
+  padding: 0.65rem 0.8rem;
+  border-radius: 11px;
+  background: var(--amber-soft);
+  border: 1px solid #f5d08a;
+  color: #7c3a04;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.wk-dup-warn button {
+  align-self: flex-start;
+  padding: 0.35rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid #d97706;
+  background: #fff;
+  color: #92400e;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wk-actions {
+  display: flex;
+  gap: 0.55rem;
+  margin-top: 0.2rem;
+}
+.wk-submit-btn { flex: 1; }
+
 @media (max-width: 520px) {
+  .scan-cta-row { grid-template-columns: 1fr; }
   .code-form button[type="submit"] { width: 100%; }
   .branch-select { width: 100%; }
+  .modal-backdrop { align-items: flex-end; padding: 0; }
+  .modal-sheet {
+    border-radius: 22px 22px 0 0;
+    max-height: 92vh;
+    padding: 1.2rem 1.05rem 1.5rem;
+  }
+  .wk-actions { flex-direction: column-reverse; }
+  .wk-actions .btn { width: 100%; }
 }

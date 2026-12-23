@@ -259,9 +259,13 @@ function openGuestDrawer(rsvpId) {
       <p>${r.tel ? `<a href="tel:${tel}">${escapeHTML(r.tel)}</a>` : "Non renseigné"}</p>
     </div>
     <div class="d-item">
-      <small>Branche &amp; Localité</small>
+      <small>Branche &amp; Domicile / Localité</small>
       <p>${lieu ? escapeHTML(lieu) : "Non renseigné"}</p>
     </div>
+    ${r.invited_by ? `<div class="d-item">
+      <small>Personne qui l'a invité(e) (accueil sur place)</small>
+      <p>👤 ${escapeHTML(r.invited_by)}</p>
+    </div>` : ""}
     <div class="d-item">
       <small>Personnes invitées par ${escapeHTML(r.nom.split(" ")[0])} (${guests.length})</small>
       ${guests.length
