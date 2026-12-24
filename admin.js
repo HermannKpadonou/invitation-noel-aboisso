@@ -248,11 +248,12 @@ function openGuestDrawer(rsvpId) {
     <div class="d-item">
       <small>Pointage Jour J (Accueil Mairie d'Aboisso)</small>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-top:.2rem">
-        <p>${r.checked_in ? "✅ Présence confirmée en salle" : "⏳ En attente d'arrivée"}</p>
+        <p>${r.checked_in ? `✅ Présence confirmée en salle${r.checked_in_by ? ` · par ${escapeHTML(r.checked_in_by)}` : ""}` : "⏳ En attente d'arrivée"}</p>
         <button class="btn ${r.checked_in ? "btn-outline" : "btn-red"} btn-sm" type="button" data-checkin-id="${r.id}" data-checkin-val="${r.checked_in ? "0" : "1"}">
           ${r.checked_in ? "↩️ Annuler" : "✅ Pointer l'arrivée"}
         </button>
       </div>
+      ${r.registered_by ? `<small style="display:block;margin-top:.35rem;color:var(--ink-soft)">Inscrit sur place par : ${escapeHTML(r.registered_by)}</small>` : ""}
     </div>
     <div class="d-item">
       <small>Téléphone / WhatsApp</small>

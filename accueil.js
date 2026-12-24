@@ -4,11 +4,15 @@
    ========================================================= */
 (() => {
   const TOKEN_KEY = "elw_comite_token_v1";
+  const USER_KEY = "elw_comite_user_v1";
   const CACHE_KEY = "elw_comite_cache_v1";
   const QUEUE_KEY = "elw_comite_queue_v1";
   const $ = (s) => document.querySelector(s);
 
   let TOKEN = localStorage.getItem(TOKEN_KEY) || "";
+  let CURRENT_USER = (() => {
+    try { return JSON.parse(localStorage.getItem(USER_KEY) || "null"); } catch { return null; }
+  })();
   let SERVER_TICKETS = [];
   let TICKETS = [];
   let STATS = { totalTickets: 0, checkedInTickets: 0, expectedPeople: 0, checkedInPeople: 0, goal: 520 };
@@ -291,9 +295,31 @@
     $("#comite-pass")?.focus();
   }
 
+  function setCurrentUser(user) {
+    CURRENT_USER = user && (user.nom || user.email) ? user : null;
+    try {
+      if (CURRENT_USER) localStorage.setItem(USER_KEY, JSON.stringify(CURRENT_USER));
+      else localStorage.removeItem(USER_KEY);
+    } catch { /* ignore */ }
+    renderAgentHeader();
+  }
+
+  function renderAgentHeader() {
+    const sub = $("#tb-sub");
+    const avatar = $("#tb-avatar");
+    if (CURRENT_USER && CURRENT_USER.email) {
+      if (sub) sub.textContent = `👤 ${CURRENT_USER.nom || CURRENT_USER.email}`;
+      if (avatar && CURRENT_USER.picture) avatar.src = CURRENT_USER.picture;
+    } else {
+      if (sub) sub.textContent = "Noël à Aboisso · 24/12/2026";
+      if (avatar) avatar.src = "/assets/icon-accueil-192.png";
+    }
+  }
+
   function showApp() {
     $("#comite-login")?.classList.add("hidden");
     $("#comite-app")?.classList.remove("hidden");
+    renderAgentHeader();
     OFFLINE_QUEUE = loadQueueFromStorage();
     const cached = loadCacheFromStorage();
     if (cached) {
@@ -335,6 +361,7 @@
     }
     TOKEN = "";
     localStorage.removeItem(TOKEN_KEY);
+    setCurrentUser(null);
     showLogin(msg);
   }
 
@@ -422,7 +449,164 @@
 
   $("#btn-sync-now")?.addEventListener("click", () => syncOfflineQueue({ silent: false }));
 
-  /* --- Connexion Comité --- */
+  /* --- Connexion / Inscription officielle Google (Gmail) --- */
+  let pendingGoogleCredential = "";
+
+  function resetGoogleCodeStep() {
+    pendingGoogleCredential = "";
+    $("#google-code-form")?.classList.add("hidden");
+    $("#google-auth-wrap")?.classList.remove("hidden");
+    $("#google-divider")?.classList.remove("hidden");
+    $("#login-form")?.classList.remove("hidden");
+    const err = $("#g-code-err");
+    if (err) { err.textContent = ""; err.classList.add("hidden"); }
+    if ($("#g-comite-code")) $("#g-comite-code").value = "";
+  }
+
+  async function submitGoogleCredential(credential, code = "") {
+    const loginErr = $("#login-err");
+    const codeErr = $("#g-code-err");
+    const codeBtn = $("#g-code-submit");
+    if (loginErr) loginErr.classList.add("hidden");
+    if (codeErr) codeErr.classList.add("hidden");
+    if (codeBtn && code) {
+      codeBtn.disabled = true;
+      codeBtn.textContent = "⏳ Activation…";
+    }
+    try {
+      const res = await fetch("/api/comite/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential, code }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok && data.ok && data.token) {
+        pendingGoogleCredential = "";
+        TOKEN = data.token;
+        localStorage.setItem(TOKEN_KEY, TOKEN);
+        setCurrentUser(data.user || null);
+        resetGoogleCodeStep();
+        showApp();
+        if (data.isNew && data.user) {
+          playFeedback("ok");
+          showBanner(
+            "ok",
+            `🎉 Bienvenue dans le comité, ${data.user.nom} !`,
+            `Votre compte Gmail (${data.user.email}) est activé : vos prochaines connexions se feront en 1 clic sans ressaisir le code.`
+          );
+        }
+        return;
+      }
+
+      if (data.needsCode) {
+        pendingGoogleCredential = credential;
+        if (data.profile) {
+          if ($("#g-prof-name")) $("#g-prof-name").textContent = data.profile.nom || "Agent d'accueil";
+          if ($("#g-prof-email")) $("#g-prof-email").textContent = data.profile.email || "";
+          if ($("#g-prof-pic")) {
+            $("#g-prof-pic").src = data.profile.picture || "/assets/icon-accueil-192.png";
+          }
+        }
+        $("#google-auth-wrap")?.classList.add("hidden");
+        $("#google-divider")?.classList.add("hidden");
+        $("#login-form")?.classList.add("hidden");
+        $("#google-code-form")?.classList.remove("hidden");
+        if (data.error && codeErr) {
+          codeErr.textContent = data.error;
+          codeErr.classList.remove("hidden");
+        }
+        $("#g-comite-code")?.focus();
+        return;
+      }
+
+      const msg = data.error || "Impossible de se connecter avec Google.";
+      if (code && codeErr) {
+        codeErr.textContent = msg;
+        codeErr.classList.remove("hidden");
+      } else if (loginErr) {
+        loginErr.textContent = msg;
+        loginErr.classList.remove("hidden");
+      }
+    } catch {
+      const msg = "Connexion Internet requise pour la connexion avec Google.";
+      if (code && codeErr) {
+        codeErr.textContent = msg;
+        codeErr.classList.remove("hidden");
+      } else if (loginErr) {
+        loginErr.textContent = msg;
+        loginErr.classList.remove("hidden");
+      }
+    } finally {
+      if (codeBtn) {
+        codeBtn.disabled = false;
+        codeBtn.textContent = "✅ Activer mon compte comité";
+      }
+    }
+  }
+
+  $("#google-code-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = ($("#g-comite-code")?.value || "").trim();
+    if (!code || !pendingGoogleCredential) return;
+    await submitGoogleCredential(pendingGoogleCredential, code);
+  });
+
+  $("#g-code-cancel")?.addEventListener("click", () => {
+    resetGoogleCodeStep();
+  });
+
+  async function initGoogleSignIn() {
+    if (!navigator.onLine) return;
+    try {
+      const res = await fetch("/api/comite/config", { cache: "no-store" });
+      const cfg = await res.json().catch(() => ({}));
+      if (!res.ok || !cfg.googleEnabled || !cfg.googleClientId) return;
+
+      const wrap = $("#google-auth-wrap");
+      const divider = $("#google-divider");
+      const slot = $("#google-btn-slot");
+      if (!wrap || !slot) return;
+
+      const renderGsi = () => {
+        if (!window.google || !window.google.accounts || !window.google.accounts.id) return false;
+        window.google.accounts.id.initialize({
+          client_id: cfg.googleClientId,
+          callback: (resp) => {
+            if (resp && resp.credential) {
+              submitGoogleCredential(resp.credential);
+            }
+          },
+          ux_mode: "popup",
+          context: "signin",
+        });
+        slot.innerHTML = "";
+        window.google.accounts.id.renderButton(slot, {
+          type: "standard",
+          theme: "outline",
+          size: "large",
+          text: "continue_with",
+          shape: "pill",
+          logo_alignment: "left",
+          width: Math.min(340, Math.max(240, (slot.parentElement?.clientWidth || 320))),
+          locale: "fr",
+        });
+        wrap.classList.remove("hidden");
+        divider?.classList.remove("hidden");
+        return true;
+      };
+
+      if (!renderGsi()) {
+        let tries = 0;
+        const t = setInterval(() => {
+          tries += 1;
+          if (renderGsi() || tries >= 30) clearInterval(t);
+        }, 250);
+      }
+    } catch { /* hors-ligne ou Google indisponible : formulaire code reste actif */ }
+  }
+
+  /* --- Connexion Comité (code classique) --- */
   $("#login-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const pwd = ($("#comite-pass")?.value || "").trim();
@@ -441,6 +625,7 @@
       if (res.ok && data.ok && data.token) {
         TOKEN = data.token;
         localStorage.setItem(TOKEN_KEY, TOKEN);
+        setCurrentUser(data.user || null);
         $("#comite-pass").value = "";
         showApp();
       } else {
@@ -491,6 +676,7 @@
       if (status === 200 && data.ok) {
         SERVER_TICKETS = data.tickets || [];
         STATS = data.stats || STATS;
+        if (data.user && data.user.email) setCurrentUser(data.user);
         lastSyncAt = new Date().toISOString();
         saveCacheToStorage(SERVER_TICKETS, STATS);
         applyLocalStateAndRender();
@@ -590,8 +776,9 @@
       const syncPill = t.pendingSync
         ? `<span class="sync-pill" title="En attente de synchronisation serveur">📡 Hors-ligne</span>`
         : "";
+      const byTxt = t.checked_in_by ? ` · ${t.checked_in_by}` : "";
       const actionHtml = t.checked_in
-        ? `<span class="checked-badge">✅ En salle · ${esc(fmtHour(t.checked_in_at))}</span>
+        ? `<span class="checked-badge">✅ En salle · ${esc(fmtHour(t.checked_in_at))}${esc(byTxt)}</span>
            <button type="button" class="btn btn-soft btn-sm" data-undo-id="${t.id}">↩️ Annuler</button>`
         : `<button type="button" class="btn btn-green btn-md btn-wide" data-validate-id="${t.id}">✅ Valider l'entrée (${t.people} pers.)</button>`;
 
@@ -1305,6 +1492,7 @@
   });
 
   refreshInstallUI();
+  initGoogleSignIn();
 
   /* Démarrage */
   if (TOKEN) showApp();

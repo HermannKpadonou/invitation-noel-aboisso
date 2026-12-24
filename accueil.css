@@ -151,6 +151,104 @@ html, body {
 }
 .back-link:hover { color: var(--navy); }
 
+/* --- Connexion Google / Gmail (Comité) --- */
+.google-auth-wrap {
+  margin-bottom: 0.9rem;
+  text-align: center;
+}
+.google-btn-slot {
+  display: flex;
+  justify-content: center;
+  min-height: 44px;
+}
+.google-hint {
+  margin: 0.45rem 0 0;
+  font-size: 0.77rem;
+  color: var(--muted);
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.95rem 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.google-code-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 0.6rem;
+}
+.google-code-step label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--navy);
+}
+.google-code-step input {
+  width: 100%;
+  padding: 0.85rem 1rem;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  font-size: 1rem;
+  outline: none;
+}
+.google-code-step input:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(1, 102, 136, 0.14);
+}
+.g-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.72rem 0.85rem;
+  background: #f2f8fb;
+  border: 1px solid #cce2ec;
+  border-radius: 14px;
+}
+.g-prof-pic {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 8px rgba(0, 48, 89, 0.14);
+  flex-shrink: 0;
+}
+.g-prof-info { min-width: 0; }
+.g-prof-info strong {
+  display: block;
+  font-size: 0.94rem;
+  color: var(--navy);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.g-prof-info small {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.g-step-note {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 /* --- Topbar --- */
 .topbar {
   position: sticky;

@@ -13,7 +13,8 @@
   <link rel="manifest" href="/accueil.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-accueil-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-accueil-180.png" />
-  <link rel="stylesheet" href="/accueil.css?v=46" />
+  <link rel="stylesheet" href="/accueil.css?v=47" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <!-- ÉCRAN DE CONNEXION COMITÉ -->
@@ -30,6 +31,43 @@
       <p class="login-desc">
         Espace réservé aux membres du comité pour <strong>scanner et valider les billets d'entrée</strong> et <strong>inscrire sur place</strong> les participants non encore enregistrés.
       </p>
+
+      <!-- Connexion / Inscription officielle avec Google (Gmail) -->
+      <div id="google-auth-wrap" class="google-auth-wrap hidden">
+        <div id="google-btn-slot" class="google-btn-slot"></div>
+        <p class="google-hint">1<sup>re</sup> connexion : le code du comité est demandé une seule fois.</p>
+      </div>
+
+      <!-- Étape 2 Google : saisie unique du code comité pour un nouveau compte Gmail -->
+      <form id="google-code-form" class="google-code-step hidden" autocomplete="off">
+        <div class="g-profile-card">
+          <img id="g-prof-pic" src="/assets/icon-accueil-192.png" alt="" class="g-prof-pic" referrerpolicy="no-referrer" />
+          <div class="g-prof-info">
+            <strong id="g-prof-name">Agent d'accueil</strong>
+            <small id="g-prof-email">agent@gmail.com</small>
+          </div>
+        </div>
+        <p class="g-step-note">
+          Première inscription détectée : saisissez le <strong>code d'accès du comité</strong> (une seule fois) pour activer votre compte Gmail.
+        </p>
+        <label for="g-comite-code">Code d'accès du comité</label>
+        <input
+          id="g-comite-code"
+          type="password"
+          placeholder="Entrez le code du comité"
+          autocomplete="off"
+          required
+        />
+        <p id="g-code-err" class="err-msg hidden" role="alert"></p>
+        <button id="g-code-submit" type="submit" class="btn btn-green btn-lg btn-wide">
+          ✅ Activer mon compte comité
+        </button>
+        <button id="g-code-cancel" type="button" class="btn btn-soft btn-sm btn-wide">
+          ← Changer de compte Google
+        </button>
+      </form>
+
+      <div id="google-divider" class="auth-divider hidden"><span>ou avec le code seul</span></div>
 
       <form id="login-form" class="login-form" autocomplete="off">
         <label for="comite-pass">Code d'accès du comité</label>
@@ -60,10 +98,10 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="tb-brand">
-          <img src="/assets/icon-accueil-192.png" alt="" class="tb-logo" />
+          <img id="tb-avatar" src="/assets/icon-accueil-192.png" alt="" class="tb-logo" referrerpolicy="no-referrer" />
           <div>
             <strong>Comité d'accueil</strong>
-            <small>Noël à Aboisso · 24/12/2026</small>
+            <small id="tb-sub">Noël à Aboisso · 24/12/2026</small>
           </div>
         </div>
         <div class="tb-actions">
@@ -353,6 +391,6 @@
     </div>
   </div>
 
-  <script src="/accueil.js?v=46"></script>
+  <script src="/accueil.js?v=47"></script>
 </body>
 </html>

@@ -28,6 +28,8 @@ const CONFIG = {
   vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY || "").trim(),
   vapidSubject: (process.env.VAPID_SUBJECT || "mailto:district.aboisso@example.org").trim(),
   cronSecret: (process.env.CRON_SECRET || "").trim(),
+  // 🔑 Identifiant client OAuth Google PUBLIC (jamais de client_secret dans le code)
+  googleClientId: (process.env.GOOGLE_CLIENT_ID || "1090724891137-d4a0ialqvo24fibge6n8kal3g53eq8gu.apps.googleusercontent.com").trim(),
 };
 
 let webpush = null;
@@ -158,14 +160,23 @@ async function initDB() {
       failed_count INT NOT NULL DEFAULT 0,
       trigger_type TEXT NOT NULL DEFAULT 'manual',
       at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS comite_users (
+      id SERIAL PRIMARY KEY,
+      google_sub TEXT UNIQUE NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      nom TEXT NOT NULL,
+      picture TEXT DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );`);
 
   /* Migration sécurisée de la colonne num (INT -> TEXT) pour le format PRENOM-4CHIFFRES-001 */
   await db.query(`ALTER TABLE rsvps ALTER COLUMN num TYPE TEXT USING num::text`);
 
   /* Colonnes RSVP ajoutées avec le formulaire enrichi (statut, branche,
-     localite, invités, enfants, transport, découverte, code billet + pointage Jour J) */
-  for (const col of ["statut", "branche", "localite", "ami_nom", "ami_tel", "inactif_nom", "inactif_tel", "ticket_code", "invited_by"]) {
+     localite, invités, enfants, transport, découverte, code billet + pointage Jour J + traçabilité comité) */
+  for (const col of ["statut", "branche", "localite", "ami_nom", "ami_tel", "inactif_nom", "inactif_tel", "ticket_code", "invited_by", "checked_in_by", "registered_by"]) {
     await db.query(`ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS ${col} TEXT DEFAULT ''`);
   }
   await db.query(`ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS children INT DEFAULT 0`);
@@ -209,34 +220,168 @@ function isAuth(req) {
   return crypto.timingSafeEqual(a, b);
 }
 
-/* Sessions dédiées Comité d'accueil (accès limité au pointage, sans droits admin) */
+/* Sessions dédiées Comité d'accueil (accès limité au pointage et inscriptions sur place, sans droits admin) */
 function getComiteTokenSecret() {
   return crypto.createHash("sha256").update(`elw-aboisso-2026-comite:${CONFIG.comitePassword}:${CONFIG.adminPassword}`).digest();
 }
 
-function createComiteToken() {
+function createComiteToken(user = null) {
   const exp = String(Date.now() + TOKEN_TTL_MS);
   const nonce = crypto.randomBytes(12).toString("hex");
-  const payload = `comite.${exp}.${nonce}`;
+  let payload = `comite.${exp}.${nonce}`;
+  if (user && (user.email || user.nom)) {
+    const profileB64 = Buffer.from(JSON.stringify({
+      sub: String(user.sub || "").slice(0, 80),
+      email: String(user.email || "").slice(0, 120),
+      nom: String(user.nom || "").slice(0, 80),
+      picture: String(user.picture || "").slice(0, 300),
+    }), "utf8").toString("base64url");
+    payload = `comite.${exp}.${nonce}.${profileB64}`;
+  }
   const sig = crypto.createHmac("sha256", getComiteTokenSecret()).update(payload).digest("hex");
   return `${payload}.${sig}`;
 }
 
-function isComiteAuth(req) {
-  if (isAuth(req)) return true; // Le Président / Admin peut aussi valider des billets
+function getComiteSession(req) {
+  if (isAuth(req)) {
+    return { mode: "admin", nom: "Administrateur", email: "", picture: "" };
+  }
   const h = req.headers.authorization || "";
   const token = h.startsWith("Bearer ") ? h.slice(7).trim() : "";
-  if (!token) return false;
+  if (!token) return null;
   const parts = token.split(".");
-  if (parts.length !== 4 || parts[0] !== "comite") return false;
-  const [, expStr, nonce, sig] = parts;
+  if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== "comite") return null;
+
+  const expStr = parts[1];
+  const nonce = parts[2];
+  const profileB64 = parts.length === 5 ? parts[3] : "";
+  const sig = parts[parts.length - 1];
   const exp = parseInt(expStr, 10);
-  if (!exp || Date.now() > exp || !nonce || !sig) return false;
-  const expectedSig = crypto.createHmac("sha256", getComiteTokenSecret()).update(`comite.${expStr}.${nonce}`).digest("hex");
+  if (!exp || Date.now() > exp || !nonce || !sig) return null;
+
+  const signedPayload = parts.slice(0, -1).join(".");
+  const expectedSig = crypto.createHmac("sha256", getComiteTokenSecret()).update(signedPayload).digest("hex");
   const a = Buffer.from(sig, "utf8");
   const b = Buffer.from(expectedSig, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  if (profileB64) {
+    try {
+      const p = JSON.parse(Buffer.from(profileB64, "base64url").toString("utf8"));
+      return {
+        mode: "google",
+        sub: String(p.sub || ""),
+        email: String(p.email || ""),
+        nom: String(p.nom || p.email || "Agent accueil"),
+        picture: String(p.picture || ""),
+      };
+    } catch {
+      return null;
+    }
+  }
+  return { mode: "code", nom: "Comité d'accueil", email: "", picture: "" };
+}
+
+function isComiteAuth(req) {
+  return !!getComiteSession(req);
+}
+
+/* Vérification officielle d'un jeton d'identité Google (Google Identity Services ID Token) */
+async function verifyGoogleIdToken(idToken) {
+  const token = String(idToken || "").trim();
+  if (!token || !CONFIG.googleClientId || typeof fetch !== "function") return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`,
+      { method: "GET", signal: ctrl.signal }
+    );
+    if (!res.ok) return null;
+    const info = await res.json().catch(() => null);
+    if (!info || typeof info !== "object") return null;
+    if (info.aud !== CONFIG.googleClientId) return null;
+    if (info.iss !== "https://accounts.google.com" && info.iss !== "accounts.google.com") return null;
+    if (info.email_verified !== true && info.email_verified !== "true") return null;
+    if (!info.sub || !info.email) return null;
+    if (info.exp && Number(info.exp) * 1000 < Date.now()) return null;
+    return {
+      sub: clean(info.sub, 80),
+      email: clean(info.email, 120).toLowerCase(),
+      nom: clean(info.name || info.given_name || info.email.split("@")[0], 80),
+      picture: clean(info.picture || "", 300),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function findComiteUser({ sub, email }) {
+  const cleanSub = clean(sub, 80);
+  const cleanEmail = clean(email, 120).toLowerCase();
+  if (db) {
+    const r = await db.query(
+      `SELECT id, google_sub AS sub, email, nom, picture, created_at, last_login_at
+       FROM comite_users WHERE google_sub = $1 OR LOWER(email) = $2 LIMIT 1`,
+      [cleanSub, cleanEmail]
+    );
+    return r.rows[0] || null;
+  }
+  const all = readJSON("comite_users.json", []);
+  return all.find((u) => u.sub === cleanSub || (u.email || "").toLowerCase() === cleanEmail) || null;
+}
+
+async function upsertComiteUser({ sub, email, nom, picture }) {
+  const cleanSub = clean(sub, 80);
+  const cleanEmail = clean(email, 120).toLowerCase();
+  const cleanNom = clean(nom || cleanEmail.split("@")[0], 80);
+  const cleanPic = clean(picture || "", 300);
+  const now = new Date().toISOString();
+  if (db) {
+    const r = await db.query(
+      `INSERT INTO comite_users (google_sub, email, nom, picture, last_login_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (google_sub) DO UPDATE
+         SET email = EXCLUDED.email, nom = EXCLUDED.nom, picture = EXCLUDED.picture, last_login_at = NOW()
+       RETURNING id, google_sub AS sub, email, nom, picture, created_at, last_login_at`,
+      [cleanSub, cleanEmail, cleanNom, cleanPic]
+    );
+    return r.rows[0];
+  }
+  const all = readJSON("comite_users.json", []);
+  let found = all.find((u) => u.sub === cleanSub || (u.email || "").toLowerCase() === cleanEmail);
+  if (found) {
+    found.sub = cleanSub;
+    found.email = cleanEmail;
+    found.nom = cleanNom;
+    found.picture = cleanPic;
+    found.last_login_at = now;
+  } else {
+    found = {
+      id: (all.reduce((m, u) => Math.max(m, u.id || 0), 0) || 0) + 1,
+      sub: cleanSub,
+      email: cleanEmail,
+      nom: cleanNom,
+      picture: cleanPic,
+      created_at: now,
+      last_login_at: now,
+    };
+    all.push(found);
+  }
+  writeJSON("comite_users.json", all);
+  return found;
+}
+
+async function listComiteUsers() {
+  if (db) {
+    const r = await db.query(
+      `SELECT id, email, nom, picture, created_at, last_login_at FROM comite_users ORDER BY last_login_at DESC`
+    );
+    return r.rows;
+  }
+  return readJSON("comite_users.json", []);
 }
 
 /* Comparaison à temps constant pour éviter les attaques temporelles */
@@ -368,6 +513,10 @@ function streamStaticFile(req, res, filePath, st) {
     return fs.createReadStream(filePath, { start, end }).pipe(res);
   }
 
+  const extraHeaders = baseName === "accueil.html"
+    ? { "Cross-Origin-Opener-Policy": "same-origin-allow-popups" }
+    : {};
+
   /* Compression Gzip à la volée pour les ressources textuelles */
   const acceptGzip = (req.headers["accept-encoding"] || "").includes("gzip");
   if (acceptGzip && COMPRESSIBLE.has(ext) && st.size > 512) {
@@ -376,6 +525,7 @@ function streamStaticFile(req, res, filePath, st) {
       "Content-Encoding": "gzip",
       "Cache-Control": cacheControl,
       "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
     });
     return fs.createReadStream(filePath).pipe(zlib.createGzip()).pipe(res);
   }
@@ -386,6 +536,7 @@ function streamStaticFile(req, res, filePath, st) {
     "Accept-Ranges": isMedia ? "bytes" : "none",
     "Cache-Control": cacheControl,
     "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
   });
   fs.createReadStream(filePath).pipe(res);
 }
@@ -469,16 +620,18 @@ async function generateUniqueTicketNum(nom, tel) {
 async function addRsvp(d) {
   const checkedIn = !!d.checked_in;
   const checkedInAt = checkedIn ? (d.checked_in_at || new Date().toISOString()) : null;
+  const checkedInBy = checkedIn ? clean(d.checked_in_by || "", 80) : "";
+  const registeredBy = clean(d.registered_by || "", 80);
   if (db) {
     const r = await db.query(
-      `INSERT INTO rsvps (num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-       RETURNING id, num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at, at`,
+      `INSERT INTO rsvps (num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at, checked_in_by, registered_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+       RETURNING id, num, nom, presence, tel, people, children, need_transport, want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, invited_by, checked_in, checked_in_at, COALESCE(checked_in_by, '') AS checked_in_by, COALESCE(registered_by, '') AS registered_by, at`,
       [
         String(d.num), d.nom, d.presence, d.tel, d.people, d.children || 0, !!d.need_transport, !!d.want_more,
         d.note, d.statut || "membre", d.branche || "", d.localite || "",
         d.ami_nom || "", d.ami_tel || "", d.inactif_nom || "", d.inactif_tel || "", d.ticket_code || "",
-        d.invited_by || "", checkedIn, checkedInAt,
+        d.invited_by || "", checkedIn, checkedInAt, checkedInBy, registeredBy,
       ]
     );
     return r.rows[0];
@@ -495,6 +648,8 @@ async function addRsvp(d) {
     invited_by: d.invited_by || "",
     checked_in: checkedIn,
     checked_in_at: checkedInAt,
+    checked_in_by: checkedInBy,
+    registered_by: registeredBy,
     at: new Date().toISOString(),
   };
   all.push(entry);
@@ -504,7 +659,7 @@ async function addRsvp(d) {
 
 async function listRsvps() {
   if (db) return (await db.query(
-    `SELECT id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, COALESCE(need_transport, FALSE) AS need_transport, COALESCE(want_more, FALSE) AS want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at FROM rsvps ORDER BY id ASC`
+    `SELECT id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, COALESCE(need_transport, FALSE) AS need_transport, COALESCE(want_more, FALSE) AS want_more, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, ticket_code, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, COALESCE(checked_in_by, '') AS checked_in_by, COALESCE(registered_by, '') AS registered_by, at FROM rsvps ORDER BY id ASC`
   )).rows;
   return readJSON("rsvps.json", []);
 }
@@ -513,7 +668,7 @@ async function findRsvpByIdOrNum({ id, num }) {
   const cleanNum = String(num || "").trim().toUpperCase();
   const digitsOnly = /^\d+$/.test(cleanNum) ? String(parseInt(cleanNum, 10)).padStart(3, "0") : "";
   if (db) {
-    const cols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at`;
+    const cols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, COALESCE(checked_in_by, '') AS checked_in_by, COALESCE(registered_by, '') AS registered_by, at`;
     if (id) {
       const r = await db.query(`SELECT ${cols} FROM rsvps WHERE id = $1 LIMIT 1`, [parseInt(id, 10)]);
       return r.rows[0] || null;
@@ -535,28 +690,29 @@ async function findRsvpByIdOrNum({ id, num }) {
     || null;
 }
 
-async function setRsvpCheckin({ id, num, checked_in = true }) {
+async function setRsvpCheckin({ id, num, checked_in = true, actor = "" }) {
   const flag = !!checked_in;
   const ts = flag ? new Date().toISOString() : null;
+  const by = flag ? clean(actor || "", 80) : "";
   const cleanNum = String(num || "").trim().toUpperCase();
   const digitsOnly = /^\d+$/.test(cleanNum) ? String(parseInt(cleanNum, 10)).padStart(3, "0") : "";
 
   if (db) {
-    const retCols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, at`;
+    const retCols = `id, num, nom, presence, tel, people, COALESCE(children, 0) AS children, note, statut, branche, localite, ami_nom, ami_tel, inactif_nom, inactif_tel, COALESCE(invited_by, '') AS invited_by, checked_in, checked_in_at, COALESCE(checked_in_by, '') AS checked_in_by, COALESCE(registered_by, '') AS registered_by, at`;
     if (id) {
       const r = await db.query(
-        `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
+        `UPDATE rsvps SET checked_in = $1, checked_in_at = $2, checked_in_by = $3 WHERE id = $4
          RETURNING ${retCols}`,
-        [flag, ts, parseInt(id, 10)]
+        [flag, ts, by, parseInt(id, 10)]
       );
       return r.rows[0] || null;
     }
     if (!cleanNum) return null;
     /* 1) Correspondance exacte sur le numéro complet (ex. HERMANN-2955-001) */
     let r = await db.query(
-      `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE UPPER(num) = $3
+      `UPDATE rsvps SET checked_in = $1, checked_in_at = $2, checked_in_by = $3 WHERE UPPER(num) = $4
        RETURNING ${retCols}`,
-      [flag, ts, cleanNum]
+      [flag, ts, by, cleanNum]
     );
     if (r.rows[0]) return r.rows[0];
 
@@ -568,9 +724,9 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
       );
       if (match.rows[0]) {
         r = await db.query(
-          `UPDATE rsvps SET checked_in = $1, checked_in_at = $2 WHERE id = $3
+          `UPDATE rsvps SET checked_in = $1, checked_in_at = $2, checked_in_by = $3 WHERE id = $4
            RETURNING ${retCols}`,
-          [flag, ts, match.rows[0].id]
+          [flag, ts, by, match.rows[0].id]
         );
         return r.rows[0] || null;
       }
@@ -589,6 +745,7 @@ async function setRsvpCheckin({ id, num, checked_in = true }) {
   if (!target) return null;
   target.checked_in = flag;
   target.checked_in_at = ts;
+  target.checked_in_by = by;
   writeJSON("rsvps.json", all);
   return target;
 }
@@ -1482,7 +1639,79 @@ async function handleAPI(req, res, url) {
     return send(req, res, result.ok ? 200 : 503, { ...result, day: morning.day, title: morning.title });
   }
 
-  /* --- Comité d'accueil : connexion dédiée (accès uniquement à la validation des billets) --- */
+  /* --- Comité d'accueil : configuration publique OAuth Google --- */
+  if (pathname === "/api/comite/config" && req.method === "GET") {
+    return send(req, res, 200, {
+      ok: true,
+      googleEnabled: !!CONFIG.googleClientId,
+      googleClientId: CONFIG.googleClientId,
+    });
+  }
+
+  /* --- Comité d'accueil : inscription / connexion officielle avec compte Google (Gmail) --- */
+  if (pathname === "/api/comite/google" && req.method === "POST") {
+    if (!checkRateLimit(req, "comite-google", 25, 60_000)) {
+      return send(req, res, 429, { ok: false, error: "Trop de tentatives. Réessayez dans une minute." });
+    }
+    if (!CONFIG.googleClientId) {
+      return send(req, res, 503, {
+        ok: false,
+        error: "La connexion Google n'est pas encore activée sur le serveur (variable GOOGLE_CLIENT_ID manquante sur Render).",
+      });
+    }
+    const body = await readBody(req);
+    const credential = clean(body.credential, 4096);
+    const code = clean(body.code, 80);
+    if (!credential) {
+      return send(req, res, 400, { ok: false, error: "Jeton Google manquant." });
+    }
+
+    const googleUser = await verifyGoogleIdToken(credential);
+    if (!googleUser) {
+      return send(req, res, 401, { ok: false, error: "Impossible de vérifier votre compte Google. Réessayez." });
+    }
+
+    /* Compte Gmail déjà inscrit au comité -> accès direct sans redemander le code ! */
+    const existingAgent = await findComiteUser({ sub: googleUser.sub, email: googleUser.email });
+    if (existingAgent) {
+      const saved = await upsertComiteUser(googleUser);
+      const token = createComiteToken(saved);
+      return send(req, res, 200, {
+        ok: true,
+        isNew: false,
+        token,
+        user: { nom: saved.nom, email: saved.email, picture: saved.picture || "" },
+      });
+    }
+
+    /* Première inscription avec ce compte Gmail -> demander le code du comité une seule fois */
+    if (!code) {
+      return send(req, res, 200, {
+        ok: false,
+        needsCode: true,
+        profile: { nom: googleUser.nom, email: googleUser.email, picture: googleUser.picture || "" },
+      });
+    }
+
+    if (!verifyPassword(code, CONFIG.comitePassword) && !verifyPassword(code, CONFIG.adminPassword)) {
+      return send(req, res, 401, {
+        ok: false,
+        needsCode: true,
+        error: "Code d'accès du comité incorrect. Vérifiez le code auprès de la Présidence.",
+      });
+    }
+
+    const created = await upsertComiteUser(googleUser);
+    const token = createComiteToken(created);
+    return send(req, res, 200, {
+      ok: true,
+      isNew: true,
+      token,
+      user: { nom: created.nom, email: created.email, picture: created.picture || "" },
+    });
+  }
+
+  /* --- Comité d'accueil : connexion classique par code d'accès (secours) --- */
   if (pathname === "/api/comite/login" && req.method === "POST") {
     if (!checkRateLimit(req, "comite-login", 15, 60_000)) {
       return send(req, res, 429, { ok: false, error: "Trop de tentatives. Réessayez dans une minute." });
@@ -1491,14 +1720,23 @@ async function handleAPI(req, res, url) {
     const pwd = clean(body.password, 80);
     if (verifyPassword(pwd, CONFIG.comitePassword) || verifyPassword(pwd, CONFIG.adminPassword)) {
       const token = createComiteToken();
-      return send(req, res, 200, { ok: true, token });
+      return send(req, res, 200, {
+        ok: true,
+        token,
+        user: { nom: "Comité d'accueil", email: "", picture: "", mode: "code" },
+      });
     }
     return send(req, res, 401, { ok: false, error: "Code d'accès du comité incorrect" });
   }
 
   /* --- Comité d'accueil : liste des billets & validation Jour J (protégé par token Comité ou Admin) --- */
   if (pathname.startsWith("/api/comite/")) {
-    if (!isComiteAuth(req)) return send(req, res, 401, { ok: false, error: "Session comité expirée ou non autorisée" });
+    const comiteSession = getComiteSession(req);
+    if (!comiteSession) return send(req, res, 401, { ok: false, error: "Session comité expirée ou non autorisée" });
+
+    if (pathname === "/api/comite/me" && req.method === "GET") {
+      return send(req, res, 200, { ok: true, user: comiteSession });
+    }
 
     if (pathname === "/api/comite/list" && req.method === "GET") {
       const [rsvps, invites] = await Promise.all([listRsvps(), listInvitesRaw()]);
@@ -1532,6 +1770,8 @@ async function handleAPI(req, res, url) {
           invites: linked.length ? linked : fallbackInvites,
           checked_in: !!r.checked_in,
           checked_in_at: r.checked_in_at || null,
+          checked_in_by: r.checked_in_by || "",
+          registered_by: r.registered_by || "",
         };
       });
 
@@ -1543,7 +1783,7 @@ async function handleAPI(req, res, url) {
         checkedInPeople: checkedList.reduce((s, t) => s + t.people, 0),
         goal: CONFIG.rsvpGoal,
       };
-      return send(req, res, 200, { ok: true, stats, tickets });
+      return send(req, res, 200, { ok: true, stats, tickets, user: comiteSession });
     }
 
     if (pathname === "/api/comite/checkin" && req.method === "POST") {
@@ -1567,7 +1807,10 @@ async function handleAPI(req, res, url) {
         });
       }
 
-      const updated = await setRsvpCheckin({ id: existing.id, checked_in: desired });
+      const actorName = comiteSession.mode === "google"
+        ? comiteSession.nom
+        : (comiteSession.mode === "admin" ? "Administrateur" : "");
+      const updated = await setRsvpCheckin({ id: existing.id, checked_in: desired, actor: actorName });
       return send(req, res, 200, {
         ok: true,
         alreadyCheckedIn: false,
@@ -1602,6 +1845,9 @@ async function handleAPI(req, res, url) {
 
       const num = await generateUniqueTicketNum(nom, tel);
       const ticket_code = crypto.randomBytes(4).toString("hex");
+      const actorName = comiteSession.mode === "google"
+        ? comiteSession.nom
+        : (comiteSession.mode === "admin" ? "Administrateur" : "");
       const noteText = clean(
         invitedBy
           ? `Inscrit sur place (accueil) — Invité par : ${invitedBy}`
@@ -1630,6 +1876,8 @@ async function handleAPI(req, res, url) {
         note: noteText,
         checked_in: checkInNow,
         checked_in_at: checkInNow ? new Date().toISOString() : null,
+        checked_in_by: checkInNow ? actorName : "",
+        registered_by: actorName,
       });
 
       if (CONFIG.googleWebhookUrl && typeof fetch === "function") {
@@ -1747,6 +1995,7 @@ async function handleAPI(req, res, url) {
         id: body.id,
         num: body.num,
         checked_in: body.checked_in !== undefined ? !!body.checked_in : true,
+        actor: "Administrateur",
       });
       if (!updated) {
         return send(req, res, 404, { ok: false, error: "Aucun billet correspondant trouvé" });
@@ -1764,7 +2013,7 @@ async function handleAPI(req, res, url) {
       }
       const lines = [
         [
-          "N° billet", "Nom", "Statut", "Présence", "Pointage Jour J", "Personnes", "Dont enfants",
+          "N° billet", "Nom", "Statut", "Présence", "Pointage Jour J", "Pointé par", "Inscrit sur place par", "Personnes", "Dont enfants",
           "Besoin transport", "Découverte / Livre de Mormon", "Téléphone", "Branche", "Localité", "Invité par (accueil)",
           "Personnes invitées (toutes)", "Ami invité (1er)", "Contact ami", "Membre moins actif invité (1er)", "Contact membre", "Note", "Date",
         ].join(";"),
@@ -1782,6 +2031,8 @@ async function handleAPI(req, res, url) {
             escCSV(r.statut === "ami" ? "Ami·e / visiteur·se" : "Membre"),
             r.presence === "present" ? "Présent(e)" : "Absent(e)",
             r.checked_in ? "Arrivé(e)" : "En attente",
+            escCSV(r.checked_in_by || ""),
+            escCSV(r.registered_by || ""),
             r.people,
             r.children || 0,
             r.need_transport ? "Oui" : "Non",
